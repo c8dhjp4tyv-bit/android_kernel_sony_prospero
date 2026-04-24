@@ -2839,6 +2839,8 @@ static int next_ari_fn(struct pci_bus *bus, struct pci_dev *dev, int fn)
 	u16 cap = 0;
 	unsigned int next_fn;
 
+#ifdef CONFIG_X86_PS5
+#endif
 	if (!dev)
 		return -ENODEV;
 

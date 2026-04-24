@@ -2795,6 +2795,9 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
 			adev->ip_versions[SMUIO_HWIP][0] = IP_VERSION(11, 0, 8);
 			adev->ip_versions[GC_HWIP][0] = IP_VERSION(10, 1, 3);
 			adev->ip_versions[UVD_HWIP][0] = IP_VERSION(2, 0, 3);
+#ifdef CONFIG_X86_PS5
+			adev->ip_versions[DCE_HWIP][0] = IP_VERSION(2, 0, 3);
+#endif
 		}
 		break;
 	default:

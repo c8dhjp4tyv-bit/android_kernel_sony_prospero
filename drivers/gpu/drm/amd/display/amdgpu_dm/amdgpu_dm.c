@@ -3078,6 +3078,8 @@ static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 		devres_release_group(adev->dev, adev->dm.i2c_devres_group);
 
 	amdgpu_dm_hpd_fini(adev);
+#ifdef CONFIG_X86_PS5
+#endif
 
 	amdgpu_dm_irq_fini(adev);
 	amdgpu_dm_fini(adev);
@@ -4145,10 +4147,16 @@ static void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnector)
 	}
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
+#ifdef CONFIG_X86_PS5
+#endif
 static void handle_hpd_irq(void *param)
 {
 	struct amdgpu_dm_connector *aconnector = (struct amdgpu_dm_connector *)param;
 
+#ifdef CONFIG_X86_PS5
+#endif
 	handle_hpd_irq_helper(aconnector);
 
 }
@@ -6556,6 +6564,8 @@ get_output_color_space(const struct dc_crtc_timing *dc_crtc_timing,
 		break;
 	}
 
+#ifdef CONFIG_X86_PS5
+#endif
 	return color_space;
 }
 
@@ -6614,6 +6624,8 @@ static bool adjust_colour_depth_from_display_info(
 	return false;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 static void fill_stream_properties_from_drm_display_mode(
 	struct dc_stream_state *stream,
 	const struct drm_display_mode *mode_in,
@@ -6729,6 +6741,8 @@ static void fill_stream_properties_from_drm_display_mode(
 		}
 	}
 
+#ifdef CONFIG_X86_PS5
+#endif
 	stream->output_color_space = get_output_color_space(timing_out, connector_state);
 	stream->content_type = get_output_content_type(connector_state);
 }
@@ -7396,6 +7410,8 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
 	return true;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 /**
  * amdgpu_dm_connector_detect() - Detect whether a DRM connector is connected to a display
  *
@@ -7969,6 +7985,8 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 			break;
 		}
 
+#ifdef CONFIG_X86_PS5
+#endif
 		dc_result = dc_validate_stream(adev->dm.dc, stream);
 
 		if (!aconnector) /* writeback connector */
@@ -8049,6 +8067,8 @@ enum drm_mode_status amdgpu_dm_connector_mode_valid(struct drm_connector *connec
 	 */
 	struct amdgpu_dm_connector *aconnector = to_amdgpu_dm_connector(connector);
 
+#ifdef CONFIG_X86_PS5
+#endif
 	if ((mode->flags & DRM_MODE_FLAG_INTERLACE) ||
 			(mode->flags & DRM_MODE_FLAG_DBLSCAN))
 		return result;
@@ -8148,6 +8168,8 @@ static int fill_hdr_info_packet(const struct drm_connector_state *state,
 	return 0;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 static int
 amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
 				 struct drm_atomic_state *state)
@@ -8175,6 +8197,8 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
 	if (!crtc)
 		return 0;
 
+#ifdef CONFIG_X86_PS5
+#endif
 	if (new_con_state->privacy_screen_sw_state != old_con_state->privacy_screen_sw_state) {
 		new_crtc_state = drm_atomic_get_crtc_state(state, crtc);
 		if (IS_ERR(new_crtc_state))
@@ -8226,6 +8250,8 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
 			!new_con_state->hdr_output_metadata;
 	}
 
+#ifdef CONFIG_X86_PS5
+#endif
 	return 0;
 }
 
@@ -8785,6 +8811,8 @@ static void amdgpu_dm_connector_add_freesync_modes(struct drm_connector *connect
 			add_fs_modes(amdgpu_dm_connector);
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 static int amdgpu_dm_connector_get_modes(struct drm_connector *connector)
 {
 	struct amdgpu_dm_connector *amdgpu_dm_connector =
@@ -8808,6 +8836,8 @@ static int amdgpu_dm_connector_get_modes(struct drm_connector *connector)
 		if (encoder)
 			amdgpu_dm_connector_add_common_modes(encoder, connector);
 		amdgpu_dm_connector_add_freesync_modes(connector, drm_edid);
+#ifdef CONFIG_X86_PS5
+#endif
 	}
 	amdgpu_dm_fbc_init(connector);
 
@@ -8916,6 +8946,8 @@ void amdgpu_dm_connector_init_helper(struct amdgpu_display_manager *dm,
 		/* Content Type is currently only implemented for HDMI. */
 		drm_connector_attach_content_type_property(&aconnector->base);
 	}
+#ifdef CONFIG_X86_PS5
+#endif
 
 	if (connector_type == DRM_MODE_CONNECTOR_HDMIA) {
 		if (!drm_mode_create_hdmi_colorspace_property(&aconnector->base, supported_colorspaces))
@@ -9446,6 +9478,8 @@ static void remove_stream(struct amdgpu_device *adev,
 
 #define DP_HDR_SDP_EOTF_IDX 2
 
+#ifdef CONFIG_X86_PS5
+#endif
 static void update_freesync_state_on_stream(
 	struct amdgpu_display_manager *dm,
 	struct dm_crtc_state *new_crtc_state,
@@ -10882,6 +10916,8 @@ static int amdgpu_dm_atomic_setup_commit(struct drm_atomic_state *state)
 	return 0;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 /**
  * amdgpu_dm_atomic_commit_tail() - AMDgpu DM's commit tail implementation.
  * @state: The atomic state to commit
@@ -10912,12 +10948,16 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 	drm_atomic_helper_update_legacy_modeset_state(dev, state);
 	drm_dp_mst_atomic_wait_for_dependencies(state);
 
+#ifdef CONFIG_X86_PS5
+#endif
 	dm_state = dm_atomic_get_new_state(state);
 	if (dm_state && dm_state->context) {
 		dc_state = dm_state->context;
 		amdgpu_dm_commit_streams(state, dc_state);
 	}
 
+#ifdef CONFIG_X86_PS5
+#endif
 	amdgpu_dm_update_hdcp(state);
 
 	/* Handle connector state changes */
@@ -10945,6 +10985,8 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 		dm_new_crtc_state = to_dm_crtc_state(new_crtc_state);
 		dm_old_crtc_state = to_dm_crtc_state(old_crtc_state);
 
+#ifdef CONFIG_X86_PS5
+#endif
 		scaling_changed = is_scaling_state_different(dm_new_con_state,
 							     dm_old_con_state);
 
@@ -10976,6 +11018,8 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 				= get_output_color_space(&dm_new_crtc_state->stream->timing, new_con_state);
 
 			stream_update.output_color_space = &dm_new_crtc_state->stream->output_color_space;
+#ifdef CONFIG_X86_PS5
+#endif
 		}
 
 		if (abm_changed) {
@@ -10987,6 +11031,8 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 		if (hdr_changed) {
 			fill_hdr_info_packet(new_con_state, &hdr_packet);
 			stream_update.hdr_static_metadata = &hdr_packet;
+#ifdef CONFIG_X86_PS5
+#endif
 		}
 
 		status = dc_stream_get_status(dm_new_crtc_state->stream);
@@ -11370,6 +11416,10 @@ static void get_freesync_config_for_crtc(
 	 * only on the first flip after the commit.  Set it here, so that a
 	 * stream created by this commit is not validated without it.
 	 */
+#ifdef CONFIG_X86_PS5
+#endif
+#ifdef CONFIG_X86_PS5
+#endif
 	new_crtc_state->stream->allow_freesync = new_crtc_state->vrr_supported;
 
 	if (new_crtc_state->vrr_supported) {
@@ -11484,6 +11534,8 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 	if (connector)
 		aconnector = to_amdgpu_dm_connector(connector);
 
+#ifdef CONFIG_X86_PS5
+#endif
 	/* TODO This hack should go away */
 	if (connector && enable) {
 		/* Make sure fake sink is created in plug-in scenario */
@@ -11522,6 +11574,8 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 			goto fail;
 		}
 
+#ifdef CONFIG_X86_PS5
+#endif
 		/*
 		 * TODO: Check VSDB bits to decide whether this should
 		 * be enabled or not.
@@ -13031,6 +13085,8 @@ fail:
 	return ret;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 static bool dm_edid_parser_send_cea(struct amdgpu_display_manager *dm,
 		unsigned int offset,
 		unsigned int total_length,
@@ -13271,6 +13327,8 @@ static int parse_hdmi_amd_vsdb(struct amdgpu_dm_connector *aconnector,
 	return valid_vsdb_found ? i : -ENODEV;
 }
 
+#ifdef CONFIG_X86_PS5
+#endif
 /**
  * amdgpu_dm_update_freesync_caps - Update Freesync capabilities
  *
@@ -13381,6 +13439,8 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 		}
 	}
 
+#ifdef CONFIG_X86_PS5
+#endif
 update:
 	if (dm_con_state)
 		dm_con_state->freesync_capable = freesync_capable;

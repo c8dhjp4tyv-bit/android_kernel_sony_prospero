@@ -2231,6 +2231,8 @@ static const struct drm_edid *drm_edid_override_get(struct drm_connector *connec
 	if (!override)
 		override = drm_edid_load_firmware(connector);
 
+#ifdef CONFIG_X86_PS5
+#endif
 	return IS_ERR(override) ? NULL : override;
 }
 
