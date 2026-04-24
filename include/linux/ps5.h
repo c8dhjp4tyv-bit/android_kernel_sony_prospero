@@ -1,0 +1,70 @@
+#ifndef _LINUX_PS5_H
+#define _LINUX_PS5_H
+
+#include <linux/types.h>
+
+#define ICC_MSG_MIN_SIZE	0x20
+#define ICC_MSG_MAX_SIZE 	0x7f0
+
+struct icc_msg {
+	u8 magic;
+	u8 service_id;
+	u16 msg_type;
+	u16 unk_04;
+	u16 id;
+	u16 length;
+	u16 checksum;
+	u8 data[];
+};
+
+enum icc_service_id {
+	ICC_SERVICE_ID_CONFIGURATION	= 0x01,
+	ICC_SERVICE_ID_GENERAL		= 0x02,
+	ICC_SERVICE_ID_NVS		= 0x03,
+	ICC_SERVICE_ID_POWER		= 0x04,
+	ICC_SERVICE_ID_DEVICE		= 0x05,
+	ICC_SERVICE_ID_UNKNOWN1		= 0x07,
+	ICC_SERVICE_ID_BUTTON		= 0x08,
+	ICC_SERVICE_ID_INDICATOR	= 0x09,
+	ICC_SERVICE_ID_FAN		= 0x0a,
+	ICC_SERVICE_ID_THERMAL		= 0x0b,
+	ICC_SERVICE_ID_HDMI		= 0x10,
+	ICC_SERVICE_ID_USBC		= 0x12,
+	ICC_SERVICE_ID_UNKNOWN3		= 0x13,
+	ICC_SERVICE_ID_CRASH_REPORT	= 0x14,
+	ICC_SERVICE_ID_BDDRIVE		= 0x15,
+	ICC_SERVICE_ID_UNKNOWN4		= 0x8c,
+	ICC_SERVICE_ID_UNKNOWN5		= 0x8d,
+	ICC_SERVICE_ID_SC_CONFIG	= 0x8e,
+	ICC_SERVICE_ID_FLOYD		= 0x9a,
+};
+
+int icc_query(u8 *query, u8 *reply);
+
+void sceControlHdmiEvent(u8 enable);
+void sceHdmiInitVideoConfig(void);
+void sceHdmiSetVideoConfig(int w, int h, int hz);
+void sceHdmiDeviceSetVideoMute(int mute);
+void sceHdmiSetAudioConfig(void);
+void sceHdmiSetAudioMute(int mute);
+int getHdmiConfiguration(void);
+
+int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode);
+int icc_configuration_set_cpu_info_bit(u8 *bit);
+int icc_configuration_clear_cpu_info_bit(void);
+
+void __noreturn icc_power_shutdown(void);
+void __noreturn icc_power_reboot(void);
+
+int icc_button_enable_notification(u8 type, u8 enable);
+int icc_button_enable_all_notifications(u8 enable);
+int icc_thermal_enable_notification(u8 enable);
+
+int icc_indicator_set_led(u8 setting[], size_t setting_size);
+int icc_indicator_set_led_white(u8 level);
+
+int icc_fan_change_servo_pattern(u8 pattern);
+
+void hdmi_notification_handler(struct icc_msg *msg);
+
+#endif /* _LINUX_PS5_H */

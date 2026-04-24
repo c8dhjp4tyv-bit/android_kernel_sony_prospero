@@ -1,0 +1,1022 @@
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
+#include <linux/module.h>
+#include <linux/ps5.h>
+#include <drm/drm_edid.h>
+
+#define HDMI_IC_TYPE_FLAVA3 2
+#define HDMI_IC_TYPE_VERDE 3
+
+struct icc_i2c_msg {
+	u8 code;
+	u16 length;
+	u8 count;
+	u8 data[];
+} __packed;
+
+struct i2c_cmd_hdr {
+	u8 major;
+	u8 length;
+	u8 minor;
+	u8 count;
+	u8 data[];
+} __packed;
+
+struct i2c_cmd_2_1 {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 data[];
+} __packed;
+
+struct i2c_cmd_write {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 data[];
+} __packed;
+
+struct i2c_cmd_mask {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 value;
+	u8 mask[];
+} __packed;
+
+struct i2c_cmd_delay {
+	u8 length;
+	u8 time_low;
+	u8 time_high;
+	u8 unk_03;
+} __packed;
+
+struct i2c_cmd_waitset {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 value;
+} __packed;
+
+struct i2c_cmd_waitclear {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 value;
+} __packed;
+
+struct i2c_cmd_3_5 {
+	u8 length;
+	u8 reg_high;
+	u8 reg_low;
+	u8 value;
+} __packed;
+
+struct i2c_cmd_5_3 {
+	u8 value;
+} __packed;
+
+struct i2c_cmd_5_4 {
+	u8 value;
+} __packed;
+
+struct i2c_cmd_5_5 {
+	u8 value;
+} __packed;
+
+struct i2c_block {
+	u8 length;
+	u16 reg;
+	u8 data[32];
+};
+
+struct i2c_context {
+	struct i2c_block blocks[128];
+	int block_index;
+	u8 msg_buf[ICC_MSG_MAX_SIZE - sizeof(struct icc_msg)];
+	u8 *msg_cur;
+	struct icc_i2c_msg *msg_hdr;
+};
+
+static struct i2c_context i2c_ctx;
+
+static u8 hdmi_ic_type;
+static u8 tmds_polarity;
+static u8 tmds_ch_swap;
+static u8 dp_polarity;
+static u8 dp_ch_swap;
+
+static void i2c_init(u8 code)
+{
+	i2c_ctx.msg_cur = i2c_ctx.msg_buf;
+	i2c_ctx.msg_hdr = (struct icc_i2c_msg *)i2c_ctx.msg_cur;
+
+	i2c_ctx.msg_hdr->code = code;
+	i2c_ctx.msg_hdr->length = 0;
+	i2c_ctx.msg_hdr->count = 0;
+	i2c_ctx.block_index = -1;
+
+	i2c_ctx.msg_cur += sizeof(*i2c_ctx.msg_hdr);
+}
+
+static int i2c_exec(void)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+	int ret;
+
+	i2c_ctx.msg_hdr->length = i2c_ctx.msg_cur - i2c_ctx.msg_buf;
+
+	msg->service_id = ICC_SERVICE_ID_HDMI;
+	msg->msg_type = 0;
+	msg->length = sizeof(*msg) + i2c_ctx.msg_hdr->length;
+	memcpy(msg->data, i2c_ctx.msg_hdr, i2c_ctx.msg_hdr->length);
+
+	ret = icc_query(buf, buf);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static void i2c_write_block(struct i2c_block *block, size_t count)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	int i;
+
+	hdr->major = 2;
+	hdr->minor = 2;
+	hdr->count = count;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	for (i = 0; i < count; i++) {
+		struct i2c_cmd_write *cmd = (struct i2c_cmd_write *)i2c_ctx.msg_cur;
+
+		cmd->length = block[i].length;
+		cmd->reg_low = block[i].reg & 0xff;
+		cmd->reg_high = block[i].reg >> 8;
+		memcpy(cmd->data, block[i].data, block[i].length);
+
+		i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+		hdr->length += sizeof(*cmd) + cmd->length;
+	}
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_begin_block(void)
+{
+	i2c_ctx.block_index = 0;
+}
+
+static void i2c_end_block(void)
+{
+	if (i2c_ctx.block_index > 0)
+		i2c_write_block(i2c_ctx.blocks, i2c_ctx.block_index);
+	i2c_ctx.block_index = -1;
+}
+
+static void i2c_write_data(u16 reg, u8 value[], size_t count)
+{
+	struct i2c_block *block;
+	bool new_block = i2c_ctx.block_index == -1;
+
+	if (new_block)
+		i2c_begin_block();
+
+	block = &i2c_ctx.blocks[i2c_ctx.block_index++];
+	block->reg = reg;
+	block->length = count;
+	memcpy(block->data, value, count);
+
+	if (new_block)
+		i2c_end_block();
+}
+
+static void i2c_write(u16 reg, u8 value)
+{
+	i2c_write_data(reg, &value, 1);
+}
+
+static void i2c_cmd_2_1(u16 reg, u8 unk)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 2;
+	hdr->minor = 1;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_2_1 *cmd = (struct i2c_cmd_2_1 *)i2c_ctx.msg_cur;
+	cmd->length = 1;
+	cmd->reg_low = reg & 0xff;
+	cmd->reg_high = reg >> 8;
+	cmd->data[0] = unk;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_delay(u16 time)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 3;
+	hdr->minor = 1;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_delay *cmd = (struct i2c_cmd_delay *)i2c_ctx.msg_cur;
+	cmd->length = 0;
+	cmd->time_low = time & 0xff;
+	cmd->time_high = time >> 8;
+	cmd->unk_03 = 0;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_mask(u16 reg, u8 value, u8 mask)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 2;
+	hdr->minor = 3;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_mask *cmd = (struct i2c_cmd_mask *)i2c_ctx.msg_cur;
+	cmd->length = 1;
+	cmd->reg_low = reg & 0xff;
+	cmd->reg_high = reg >> 8;
+	cmd->value = value;
+	cmd->mask[0] = mask;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_waitset(u16 reg, u8 value)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 3;
+	hdr->minor = 2;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_waitset *cmd = (struct i2c_cmd_waitset *)i2c_ctx.msg_cur;
+	cmd->length = 0;
+	cmd->reg_low = reg & 0xff;
+	cmd->reg_high = reg >> 8;
+	cmd->value = value;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_waitclear(u16 reg, u8 value)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 3;
+	hdr->minor = 3;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_waitclear *cmd = (struct i2c_cmd_waitclear *)i2c_ctx.msg_cur;
+	cmd->length = 0;
+	cmd->reg_low = reg & 0xff;
+	cmd->reg_high = reg >> 8;
+	cmd->value = value;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_cmd_3_5(u16 reg, u8 value)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 3;
+	hdr->minor = 5;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_3_5 *cmd = (struct i2c_cmd_3_5 *)i2c_ctx.msg_cur;
+	cmd->length = 0;
+	cmd->reg_low = reg & 0xff;
+	cmd->reg_high = reg >> 8;
+	cmd->value = value;
+	i2c_ctx.msg_cur += sizeof(*cmd) + cmd->length;
+	hdr->length += sizeof(*cmd) + cmd->length;
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_cmd_5_3(u8 unk)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 5;
+	hdr->minor = 3;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_5_3 *cmd = (struct i2c_cmd_5_3 *)i2c_ctx.msg_cur;
+	cmd->value = unk;
+	i2c_ctx.msg_cur += sizeof(*cmd);
+	hdr->length += sizeof(*cmd);
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_cmd_5_4(u8 event)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 5;
+	hdr->minor = 4;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_5_4 *cmd = (struct i2c_cmd_5_4 *)i2c_ctx.msg_cur;
+	cmd->value = event;
+	i2c_ctx.msg_cur += sizeof(*cmd);
+	hdr->length += sizeof(*cmd);
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static void i2c_cmd_5_5(u8 event)
+{
+	struct i2c_cmd_hdr *hdr = (struct i2c_cmd_hdr *)i2c_ctx.msg_cur;
+	hdr->major = 5;
+	hdr->minor = 5;
+	hdr->count = 1;
+	hdr->length = sizeof(*hdr);
+	i2c_ctx.msg_cur += sizeof(*hdr);
+
+	struct i2c_cmd_5_5 *cmd = (struct i2c_cmd_5_5 *)i2c_ctx.msg_cur;
+	cmd->value = event;
+	i2c_ctx.msg_cur += sizeof(*cmd);
+	hdr->length += sizeof(*cmd);
+
+	i2c_ctx.msg_hdr->count++;
+}
+
+static int stopHdcpHw(void)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+
+	msg->service_id = ICC_SERVICE_ID_GENERAL;
+	msg->msg_type = 0x1f;
+	msg->length = ICC_MSG_MIN_SIZE;
+
+	return icc_query(buf, buf);
+}
+
+static void sceDisableEncode(void)
+{
+	i2c_init(4);
+	i2c_mask(0x705f, 0x80, 0x80);
+	i2c_cmd_5_3(0x00);
+	i2c_mask(0x7021, 0x00, 0xf0);
+	i2c_cmd_2_1(0x7a88, 0xff);
+	i2c_waitclear(0x7a84, 0x01);
+	i2c_cmd_2_1(0x740a, 0xff);
+	i2c_waitclear(0x740a, 0xff);
+	i2c_mask(0x7419, 0x05, 0x07);
+	i2c_mask(0x7a8b, 0x00, 0x07);
+	i2c_delay(100);
+	i2c_exec();
+}
+
+static void initIsrForFlava3(void)
+{
+	i2c_init(0);
+	i2c_begin_block();
+	i2c_write(0x705f, 0x12);
+	i2c_write(0x6004, 0x80);
+	i2c_write(0x6020, 0x00);
+	i2c_write(0x7007, 0xff);
+	i2c_write(0x100c, 0x01);
+	i2c_write(0x6008, 0xc0);
+	i2c_write(0x6207, 0x00);
+	i2c_write(0x621b, 0x00);
+	i2c_write_data(0x6080, (u8[]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 6);
+	i2c_write_data(0x6090, (u8[]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 8);
+	i2c_write_data(0x10e7, (u8[]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 8);
+	i2c_write_data(0x10e9, (u8[]){0xff, 0xff}, 2);
+	i2c_write_data(0x10f0, (u8[]){0xff, 0x07, 0x00, 0x0f, 0x00, 0x56, 0x00, 0x00, 0xd0, 0x00}, 10);
+	i2c_write(0x7018, (tmds_polarity == 1) << 1);
+	i2c_end_block();
+	if (tmds_ch_swap == 1) {
+		i2c_mask(0x701a, 0xb1, 0xff);
+	}
+	i2c_exec();
+}
+
+static void initDpForFlava3(void)
+{
+	i2c_init(0);
+	i2c_begin_block();
+	i2c_write(0x6a03, 0x04);
+	i2c_write(0x60a2, 0xf1);
+	i2c_write(0x60bf, 0x03);
+	i2c_write(0x60c0, 0xef);
+	i2c_write(0x60c3, 0x4d);
+	i2c_write(0x60c7, 0x85);
+	i2c_write(0x60bf, 0x04);
+	i2c_write(0x60c7, 0x84);
+	if (dp_polarity != 0xff) {
+		i2c_write(0x600e, dp_polarity << 4);
+	}
+	if (dp_ch_swap != 0xff) {
+		i2c_write(0x600b, dp_ch_swap);
+	}
+	i2c_write_data(0x6220, (u8[]){0x40, 0x00, 0x80, 0x00, 0x00, 0x01, 0x02}, 7);
+	i2c_write_data(0x6028, (u8[]){0x01, 0x02}, 2);
+	i2c_write_data(0x6058, (u8[]){0x01, 0x02, 0x03, 0x04}, 4);
+	i2c_write(0x62af, 0x01);
+	i2c_write(0x6207, 0x00);
+	i2c_write(0x621b, 0x00);
+	i2c_write(0x60e0, 0x1e);
+	i2c_write(0x603c, 0x04);
+	i2c_write(0x100e, 0x10);
+	i2c_end_block();
+	i2c_delay(2);
+	i2c_write(0x6005, 0x01);
+	i2c_delay(2);
+	i2c_write(0x6008, 0x00);
+	i2c_exec();
+}
+
+static void initVerde(void)
+{
+	i2c_init(0);
+	i2c_mask(0x105, 0x00, 0x03);
+	i2c_mask(0x104, 0x00, 0x02);
+	i2c_cmd_2_1(0x400, 0x00);
+	i2c_cmd_2_1(0x3261, 0x02);
+	i2c_begin_block();
+	i2c_write(0x11, 0x03);
+	i2c_write(0x13, 0xff);
+	i2c_write_data(0x8000, (u8[]){0x00, 0x01, 0x07, 0x00}, 4);
+	i2c_write(0x108, 0x80);
+	i2c_write(0x9000, 0x01);
+	i2c_end_block();
+	i2c_cmd_5_3(0x00);
+	i2c_exec();
+}
+
+void sceHdmiInitVideoConfig(void)
+{
+	stopHdcpHw();
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		sceDisableEncode();
+		initIsrForFlava3();
+		initDpForFlava3();
+	} else {
+		initVerde();
+	}
+}
+EXPORT_SYMBOL(sceHdmiInitVideoConfig);
+
+static void configParamFlava3Pre(void)
+{
+	i2c_init(1);
+	i2c_begin_block();
+	i2c_write_data(0x6224, (u8[]){0x00, 0x01}, 2);
+	i2c_write_data(0x1047, (u8[]){0x00}, 1);
+	i2c_write_data(0x1050, (u8[]){0x00, 0x00, 0x00, 0x00}, 4);
+	i2c_write(0x7215, 0x00);
+	i2c_write(0x7077, 0x00);
+	i2c_write(0x7079, 0x80);
+	i2c_end_block();
+	i2c_exec();
+}
+
+static void configLinkTrainingFlava3(void)
+{
+	i2c_init(1);
+	i2c_begin_block();
+	i2c_write_data(0x600c, (u8[]){0x01, 0x00}, 2);
+	i2c_write_data(0x6c00, (u8[]){0x1e, 0x84, 0x00}, 3);
+	i2c_end_block();
+	i2c_mask(0x6005, 0x01, 0x01);
+	i2c_delay(2);
+	i2c_mask(0x6006, 0x04, 0x04);
+	i2c_delay(2);
+	i2c_write(0x6a03, 0x47);
+	i2c_delay(10);
+	i2c_waitset(0x60f8, 0xff);
+	i2c_waitset(0x60f9, 0x01);
+	i2c_write(0x6a01, 0x4d);
+	i2c_waitset(0x60f9, 0x1a);
+	i2c_waitset(0x6083, 0x02);
+	i2c_exec();
+}
+
+static void initHdmiPhyForFlava3_1st(void)
+{
+	i2c_init(0);
+	i2c_begin_block();
+	i2c_write(0x7022, 0x03);
+	i2c_write(0x7030, 0x40);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x54}, 2);
+	i2c_write(0x7030, 0x41);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x54}, 2);
+	i2c_write(0x7030, 0x42);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x34}, 2);
+	i2c_write(0x7030, 0x43);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x34}, 2);
+	i2c_write(0x7030, 0x04);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x71}, 2);
+	i2c_write(0x7030, 0x14);
+	i2c_write(0x7025, 0x71);
+	i2c_write(0x7030, 0x24);
+	i2c_write(0x7025, 0x70);
+	i2c_write(0x7030, 0x34);
+	i2c_write(0x7025, 0x77);
+	i2c_write(0x7030, 0x05);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x71}, 2);
+	i2c_write(0x7030, 0x15);
+	i2c_write(0x7025, 0x71);
+	i2c_write(0x7030, 0x25);
+	i2c_write(0x7025, 0x70);
+	i2c_write(0x7030, 0x35);
+	i2c_write(0x7025, 0x77);
+	i2c_write(0x7030, 0x06);
+	i2c_write_data(0x7024, (u8[]){0x04, 0x71}, 2);
+	i2c_write(0x7030, 0x16);
+	i2c_write(0x7025, 0x70);
+	i2c_write(0x7030, 0x26);
+	i2c_write(0x7025, 0x70);
+	i2c_write(0x7030, 0x36);
+	i2c_write(0x7025, 0x77);
+	i2c_end_block();
+	i2c_exec();
+}
+
+static void initHdmiPhyForFlava3_2nd(void)
+{
+	i2c_init(0);
+	i2c_begin_block();
+	i2c_write(0x7030, 0x47);
+	i2c_write(0x7024, 0x04);
+	i2c_write(0x7025, 0x37);
+	i2c_write(0x7027, 0x17);
+	i2c_write(0x7030, 0x37);
+	i2c_write(0x7025, 0x71);
+	i2c_write(0x7027, 0x14);
+	i2c_write(0x7030, 0x48);
+	i2c_write(0x7024, 0x04);
+	i2c_write(0x7025, 0x37);
+	i2c_write(0x7027, 0x17);
+	i2c_write(0x7030, 0x38);
+	i2c_write(0x7025, 0x77);
+	i2c_write(0x7027, 0x14);
+	i2c_write(0x7030, 0x49);
+	i2c_write(0x7024, 0x01);
+	i2c_write(0x7030, 0x19);
+	i2c_write(0x7026, 0xcc);
+	i2c_write(0x7030, 0x29);
+	i2c_write(0x7026, 0xdd);
+	i2c_write(0x7030, 0x39);
+	i2c_write(0x7026, 0xef);
+	i2c_write(0x7030, 0x4a);
+	i2c_write(0x7024, 0x01);
+	i2c_write(0x7030, 0x1a);
+	i2c_write(0x7026, 0xcc);
+	i2c_write(0x7030, 0x2a);
+	i2c_write(0x7026, 0xdd);
+	i2c_write(0x7030, 0x3a);
+	i2c_write(0x7026, 0xef);
+	i2c_write(0x7030, 0x4b);
+	i2c_write(0x7024, 0x01);
+	i2c_write(0x7030, 0x1b);
+	i2c_write(0x7026, 0xcc);
+	i2c_write(0x7030, 0x2b);
+	i2c_write(0x7026, 0xdd);
+	i2c_write(0x7030, 0x3b);
+	i2c_write(0x7026, 0xef);
+	i2c_end_block();
+	i2c_exec();
+}
+
+static void mask_7203(void)
+{
+	i2c_init(1);
+	i2c_mask(0x7203, 0x00, 0x80);
+	i2c_exec();
+}
+
+static void setHdmiBasicVideoConfigFlava3(int w, int h, int hz)
+{
+	i2c_init(1);
+	i2c_mask(0x7021, 0x00, 0xf0);
+	i2c_delay(500);
+	i2c_begin_block();
+	i2c_write(0x100c, 0x01);
+	i2c_write_data(0x68a0, (u8[]){0x96, 0x04}, 2);
+	i2c_write(0x7005, 0x80);
+	i2c_write(0x7019, 0x00);
+	i2c_write(0x100c, 0x01);
+	i2c_write(0x7005, 0x80);
+	i2c_write(0x7009, 0x00);
+	i2c_write(0x7040, 0x42);
+	i2c_write(0x7225, 0x28);
+	if (h == 1080) {
+		i2c_write_data(0x7227, (u8[]){0x10, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){0x10, 0x10, 0x00, 0x00, 0x00, 0x00}, 6);
+	} else if (h == 1440) {
+		i2c_write_data(0x7227, (u8[]){0x04, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0xfb}, 6);
+	} else if (h == 2160) {
+		i2c_write_data(0x7227, (u8[]){0x06, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 6);
+	}
+	i2c_write(0x70c0, 0xdc);
+	i2c_write(0x621b, 0x00);
+	i2c_write(0x629a, 0x00);
+	i2c_write_data(0x70c4, (u8[]){0x08, 0x08}, 2);
+	i2c_write(0x70c2, 0x00);
+	i2c_write(0x70fe, 0x02);
+	i2c_write(0x70c3, 0x00);
+	i2c_write(0x7018, (tmds_polarity == 1) << 1);
+	if (tmds_ch_swap == 1) {
+		i2c_end_block();
+		i2c_mask(0x701a, 0xb1, 0xff);
+		i2c_begin_block();
+	}
+	i2c_write(0x10e7, 0xff);
+	i2c_write(0x7202, 0x20);
+	if (h == 2160) {
+		i2c_write(0x7072, 0x01);
+		i2c_write(0x7074, 0x07);
+		i2c_write(0x7206, 0x80);
+		i2c_write(0x7203, 0x60);
+		i2c_write(0x7011, 0xff);
+	} else {
+		i2c_write(0x7203, 0x60);
+		i2c_write(0x7011, 0xd5);
+	}
+	i2c_end_block();
+	i2c_waitclear(0x7011, 0xff);
+	i2c_exec();
+}
+
+static void setVideoAdditionalConfigFlava3(int w, int h, int hz)
+{
+	i2c_init(1);
+	i2c_waitset(0x10e7, 0x80);
+	if (h == 2160) {
+		i2c_mask(0x7227, 0x61, 0xff);
+	}
+	// i2c_cmd_2_1(0x7231, 0x00);
+	// i2c_cmd_2_1(0x7232, 0x00);
+	i2c_mask(0x7226, 0x80, 0x80);
+	i2c_mask(0x7228, 0x30, 0x30);
+	i2c_write(0x7204, 0x40);
+	i2c_waitclear(0x7204, 0x40);
+	i2c_delay(10);
+	i2c_begin_block();
+	if (h == 2160) {
+		i2c_write(0x7019, 0x01);
+	} else {
+		i2c_write(0x7019, 0x00);
+	}
+	i2c_write(0x7419, 0x05);
+	i2c_write(0x740a, 0xff);
+	i2c_end_block();
+	i2c_waitclear(0x740a, 0xff);
+	i2c_begin_block();
+	i2c_write(0x7404, 0x00);
+	i2c_write(0x7a88, 0xff);
+	i2c_end_block();
+	i2c_waitclear(0x7a84, 0x01);
+	i2c_begin_block();
+	i2c_write(0x7a8b, 0x05);
+	if (h == 2160) {
+		i2c_write(0x7c00, 0x03);
+		i2c_write_data(0x7a80, (u8[]){0xa8, 0x20, 0x00, 0x80}, 4);
+	}
+	i2c_end_block();
+	if (h == 2160) {
+		i2c_waitclear(0x7a84, 0x01);
+	}
+	i2c_begin_block();
+	i2c_write(0x7021, 0xff);
+	i2c_write(0x700a, 0x02);
+	i2c_write(0x705f, 0x80);
+	i2c_end_block();
+	i2c_delay(500);
+	i2c_write(0x7a8b, 0x00);
+	i2c_cmd_5_3(0x01);
+	i2c_exec();
+}
+
+static void setHdmiVideoConfigFlava3(int w, int h, int hz)
+{
+	configParamFlava3Pre();
+	configLinkTrainingFlava3();
+	setHdmiBasicVideoConfigFlava3(w, h, hz);
+	initHdmiPhyForFlava3_1st();
+	initHdmiPhyForFlava3_2nd();
+	mask_7203();
+	setVideoAdditionalConfigFlava3(w, h, hz);
+}
+
+static void linkConfigVerde(int w, int h, int hz)
+{
+	i2c_init(0);
+	i2c_mask(0x105, 0x00, 0x40);
+	if (h == 1440) {
+		i2c_cmd_2_1(0x400, 0x03);
+	}
+	i2c_begin_block();
+	i2c_write_data(0x9003, (u8[]){0x1e, 0x04, 0x01, 0x01, 0x00, 0x00, 0x00}, 7);
+	i2c_write(0x4002, 0x03);
+	i2c_end_block();
+	i2c_exec();
+}
+
+static void configDpLinkTrainingVerde(void)
+{
+	i2c_init(0);
+	i2c_cmd_2_1(0x9002, 0x01);
+	i2c_waitset(0x4001, 0x02);
+	i2c_cmd_2_1(0x11, 0x01);
+	i2c_exec();
+}
+
+static void setTmdsConfigVerde(void)
+{
+	i2c_init(0);
+	i2c_cmd_2_1(0x9200, 0x00);
+	i2c_begin_block();
+	i2c_write(0x9800, 0x00);
+	i2c_write(0x33b3, 0x1a);
+	i2c_write(0x9831, 0x80);
+	i2c_write_data(0x9810, (u8[]){0x00, 0x79, 0x00, 0x02, 0x0b, 0x00, 0x00}, 7);
+	i2c_end_block();
+	i2c_waitclear(0x9830, 0x80);
+	i2c_cmd_2_1(0x9830, 0x80);
+	i2c_waitclear(0x9830, 0x80);
+	i2c_cmd_2_1(0x9830, 0x81);
+	i2c_waitclear(0x9830, 0x80);
+	i2c_waitclear(0x108, 0x10);
+	i2c_mask(0x108, 0x11, 0x17);
+	i2c_waitset(0x13, 0x40);
+	i2c_cmd_2_1(0x13, 0x40);
+	i2c_cmd_3_5(0x4001, 0x03);
+	i2c_cmd_2_1(0x11, 0x01);
+	i2c_exec();
+}
+
+static void setHdmiBasicVideoConfigVerde(int w, int h, int hz)
+{
+	i2c_init(0);
+	i2c_begin_block();
+	if (h == 1080) {
+		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0xef, 0x00, 0x28, 0x08, 0x10, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
+	} else if (h == 1440) {
+		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0xff, 0x00, 0x28, 0x08, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
+	} else if (h == 2160) {
+		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0x9e, 0x00, 0x28, 0x08, 0x61, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
+	}
+	i2c_write_data(0x31d0, (u8[]){0x01, 0x19, 0x5f, 0x53, 0x43, 0x45, 0x49, 0x00, 0x00, 0x00, 0x00, 0x50, 0x53, 0x35, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08}, 28);
+	i2c_end_block();
+	i2c_begin_block();
+	i2c_write_data(0x3033, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 9);
+	i2c_write_data(0x307a, (u8[]){0x01, 0x0a, 0x70, 0x01, 0x00, 0x00, 0x00, 0x00}, 8);
+	i2c_write_data(0x3000, (u8[]){0x56, 0xaa, 0x00, 0x24, 0x00, 0xa8, 0x00, 0x00, 0x08, 0x80}, 10);
+	i2c_end_block();
+	i2c_cmd_2_1(0x300a, 0x01);
+	i2c_waitclear(0x300c, 0xf3);
+	i2c_waitclear(0x300d, 0xff);
+	i2c_waitclear(0x300e, 0xff);
+	i2c_waitclear(0x300f, 0xff);
+	i2c_waitclear(0x3010, 0xff);
+	i2c_waitclear(0x3011, 0xff);
+	i2c_waitset(0x13, 0x80);
+	i2c_cmd_2_1(0x13, 0x80);
+	i2c_mask(0x105, 0x01, 0x03);
+	i2c_delay(700);
+	i2c_cmd_5_3(0x01);
+	i2c_exec();
+}
+
+static void setHdmiVideoConfigVerde(int w, int h, int hz)
+{
+	linkConfigVerde(w, h, hz);
+	configDpLinkTrainingVerde();
+	setTmdsConfigVerde();
+	setHdmiBasicVideoConfigVerde(w, h, hz);
+}
+
+static void setHdmiAudioConfigBasic(void)
+{
+	i2c_init(2);
+	i2c_begin_block();
+	i2c_write(0x62a0, 0x06);
+	i2c_write(0x62a7, 0x13);
+	i2c_write(0x62ac, 0x82);
+	i2c_write(0x62cb, 0x02);
+	i2c_write(0x62cb, 0x03);
+	i2c_write(0x62cb, 0x00);
+	i2c_write(0x70ad, 0x00);
+	i2c_write(0x70af, 0x07);
+	i2c_write(0x70a9, 0x5e);
+	i2c_end_block();
+	i2c_mask(0x70af, 0x06, 0x06);
+	i2c_mask(0x70b3, 0x02, 0x0f);
+	i2c_mask(0x70ae, 0x80, 0xe0);
+	i2c_mask(0x70ae, 0x05, 0x07);
+	i2c_mask(0x70ac, 0x01, 0x21);
+	i2c_mask(0x70ab, 0x81, 0x89);
+	i2c_mask(0x70a9, 0x08, 0x08);
+	i2c_exec();
+}
+
+static void setAudioConfigAdditional(void)
+{
+	i2c_init(2);
+	i2c_mask(0x70b0, 0x00, 0xff);
+	i2c_mask(0x70b1, 0x79, 0xff);
+	i2c_mask(0x70b2, 0x00, 0xff);
+	i2c_mask(0x70b3, 0x02, 0xff);
+	i2c_mask(0x70b4, 0x0b, 0x0f);
+	i2c_mask(0x70b5, 0x00, 0xff);
+	i2c_mask(0x70b6, 0x00, 0xff);
+	i2c_begin_block();
+	i2c_write(0x10e7, 0xff);
+	i2c_write(0x7011, 0xa2);
+	i2c_end_block();
+	i2c_waitset(0x10e7, 0xa2);
+	i2c_mask(0x7267, 0x0b, 0xff);
+	i2c_write(0x7204, 0x10);
+	i2c_waitclear(0x7204, 0x10);
+	i2c_write(0x10e7, 0xff);
+	i2c_mask(0x7203, 0x10, 0x10);
+	i2c_delay(30);
+	i2c_write(0x70a8, 0xc0);
+	i2c_exec();
+}
+
+static void sceHdmiSetAudioConfigFlava3(void)
+{
+	setHdmiAudioConfigBasic();
+	setAudioConfigAdditional();
+}
+
+static void setAudioConfigForVerde(void)
+{
+	i2c_init(2);
+	i2c_waitclear(0x102, 0x80);
+	i2c_cmd_2_1(0xf1, 0x01);
+	i2c_waitset(0xf2, 0x01);
+	i2c_waitset(0x16, 0x08);
+	i2c_cmd_2_1(0x16, 0x08);
+	i2c_begin_block();
+	i2c_write(0x9800, 0x00);
+	i2c_write(0x33b3, 0x1a);
+	i2c_write(0x9831, 0x80);
+	i2c_write_data(0x9810, (u8[]){0x00, 0x79, 0x00, 0x02, 0x0b, 0x00, 0x00}, 7);
+	i2c_end_block();
+	i2c_waitclear(0x9830, 0x80);
+	i2c_cmd_2_1(0x9830, 0x80);
+	i2c_waitclear(0x9830, 0x80);
+	i2c_cmd_2_1(0x9830, 0x81);
+	i2c_waitclear(0x9830, 0x80);
+	i2c_waitclear(0x108, 0x10);
+	i2c_mask(0x108, 0x10, 0x10);
+	i2c_waitclear(0x108, 0x10);
+	i2c_write_data(0x307a, (u8[]){0x01, 0x0a, 0x70, 0x01, 0x00, 0x00, 0x00, 0x00}, 8);
+	i2c_mask(0x3000, 0x40, 0xc0);
+	i2c_mask(0x3005, 0x80, 0xc0);
+	i2c_cmd_2_1(0x300a, 0x01);
+	i2c_waitset(0x13, 0x80);
+	i2c_cmd_2_1(0x13, 0x80);
+	i2c_exec();
+}
+
+static void sceHdmiSetAudioConfigVerde(void)
+{
+	setAudioConfigForVerde();
+}
+
+void sceHdmiSetVideoConfig(int w, int h, int hz)
+{
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		setHdmiVideoConfigFlava3(w, h, hz);
+	} else {
+		setHdmiVideoConfigVerde(w, h, hz);
+	}
+}
+EXPORT_SYMBOL(sceHdmiSetVideoConfig);
+
+void sceHdmiDeviceSetVideoMute(int mute)
+{
+	i2c_init(4);
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		i2c_write(0x705f, (mute == 1) << 7);
+	} else {
+		i2c_mask(0x105, mute != 1, 0x03);
+	}
+	i2c_exec();
+}
+EXPORT_SYMBOL(sceHdmiDeviceSetVideoMute);
+
+void sceHdmiSetAudioConfig(void)
+{
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		sceHdmiSetAudioConfigFlava3();
+	} else {
+		sceHdmiSetAudioConfigVerde();
+	}
+}
+EXPORT_SYMBOL(sceHdmiSetAudioConfig);
+
+void sceHdmiSetAudioMute(int mute)
+{
+	i2c_init(4);
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		i2c_mask(0x70a8, (mute == 1) << 2, 0x04);
+	} else {
+		i2c_cmd_5_5(mute == 1);
+	}
+	i2c_exec();
+}
+EXPORT_SYMBOL(sceHdmiSetAudioMute);
+
+void sceControlHdmiEvent(u8 enable)
+{
+	i2c_init(4);
+	i2c_cmd_5_4(enable);
+	i2c_exec();
+}
+EXPORT_SYMBOL(sceControlHdmiEvent);
+
+int getHdmiConfiguration(void)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+	int ret;
+
+	msg->service_id = ICC_SERVICE_ID_GENERAL;
+	msg->msg_type = 0x16;
+	msg->length = ICC_MSG_MIN_SIZE;
+	msg->data[0] = 0x10;
+
+	ret = icc_query(buf, buf);
+	if (ret)
+		return ret;
+
+	hdmi_ic_type = (msg->data[0x3] == 1) | 2;
+	tmds_polarity = msg->data[0x4] == 1;
+	tmds_ch_swap = msg->data[0x5] == 1;
+	dp_polarity = msg->data[0x6];
+	dp_ch_swap = msg->data[0x7];
+
+	pr_info("HDMI IC Type [%s]\n", hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 ? "FLAVA3" : "VERDE");
+	pr_info("TMDS Polarity [%s]\n", tmds_polarity ? "Reverse" : "Normal");
+	pr_info("TMDS Ch Swap [%s]\n", tmds_ch_swap ? "Swap" : "Normal");
+	pr_info("DP Polarity [0x%x]\n", dp_polarity);
+	pr_info("DP Ch Swap [0x%x]\n", dp_ch_swap);
+
+	return 0;
+}
+EXPORT_SYMBOL(getHdmiConfiguration);
+
+const struct drm_edid *real_edid = NULL;
+
+static void fix_edid(u8 *edid)
+{
+	int i;
+	u32 sum = 0;
+
+	// For some reason, PS5 sets 0x01.
+	edid[0] = 0x00;
+	for (i = 0; i < 0x7f; i++)
+		sum += edid[i];
+	edid[0x7f] = -sum & 0xff;
+}
+
+void hdmi_notification_handler(struct icc_msg *msg)
+{
+		if (msg->data[1] == 0x02) {
+			fix_edid(&msg->data[4]);
+			real_edid = drm_edid_alloc(&msg->data[4], *(u16 *)&msg->data[2]);
+			pr_info("got real edid\n");
+		}
+}
+EXPORT_SYMBOL(hdmi_notification_handler);
