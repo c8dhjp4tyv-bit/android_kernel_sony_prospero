@@ -1,6 +1,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/module.h>
+#include <linux/miscdevice.h>
 #include <linux/pci.h>
 #include <linux/ps5.h>
 
@@ -29,6 +30,10 @@
 #define ICC_MSG_TYPE_NOTIF	0x8000
 
 #define ICC_TIMEOUT_MSECS	12000
+
+#define ICC_IOC_MAGIC		'I'
+
+#define ICC_FAN_CHANGE_SERVO_PATTERN	_IOW(ICC_IOC_MAGIC, 1, u8)
 
 struct spcie_dev;
 
@@ -330,7 +335,7 @@ int icc_fan_change_servo_pattern(u8 pattern)
 	struct icc_msg *msg = (struct icc_msg *)buf;
 
 	msg->service_id = ICC_SERVICE_ID_FAN;
-	msg->msg_type = 0xB;
+	msg->msg_type = 0xb;
 	msg->length = 0x20;
 	msg->data[0] = pattern;
 	msg->data[1] = pattern;
@@ -403,10 +408,38 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 	return IRQ_HANDLED;
 }
 
+static long icc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	switch (cmd) {
+	case ICC_FAN_CHANGE_SERVO_PATTERN:
+	{
+		u8 pattern;
+		if (copy_from_user(&pattern, (u8 __user *)arg, sizeof(u8)))
+			return -EFAULT;
+
+		pr_info("Setting fan pattern to %u\n", pattern);
+		return icc_fan_change_servo_pattern(pattern);
+	}
+
+	default:
+		return -ENOTTY;
+	}
+}
+
+static const struct file_operations icc_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = icc_ioctl,
+};
+
+static struct miscdevice icc_misc_device = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "icc",
+	.fops = &icc_fops,
+};
+
 static int spcie_icc_init(struct spcie_dev *sdev)
 {
-	int ret;
-	int vector;
+	int vector, ret;
 
 	icc_dev = devm_kzalloc(&sdev->pdev->dev, sizeof(*icc_dev), GFP_KERNEL);
 	if (!icc_dev)
@@ -450,11 +483,16 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	sceControlHdmiEvent(1);
 	sceHdmiInitVideoConfig();
 
+	ret = misc_register(&icc_misc_device);
+	if (ret)
+		return ret;
+
 	return 0;
 }
 
 static int spcie_icc_remove(struct spcie_dev *sdev)
 {
+	misc_deregister(&icc_misc_device);
 	return 0;
 }
 
