@@ -3,7 +3,6 @@
 
 #include <asm/apic.h>
 #include <asm/i8259.h>
-#include <asm/prom.h>
 #include <asm/reboot.h>
 #include <asm/setup.h>
 
@@ -38,8 +37,6 @@ static int ps5_set_wallclock(const struct timespec64 *now)
 
 void __init x86_ps5_early_setup(void)
 {
-	x86_init.pci.init_irq = x86_init_noop;
-
 	x86_platform.calibrate_tsc = ps5_calibrate_tsc;
 	x86_platform.get_wallclock = ps5_get_wallclock;
 	x86_platform.set_wallclock = ps5_set_wallclock;
