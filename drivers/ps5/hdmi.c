@@ -4,8 +4,8 @@
 #include <linux/ps5.h>
 #include <drm/drm_edid.h>
 
-#define HDMI_IC_TYPE_FLAVA3 2
-#define HDMI_IC_TYPE_VERDE 3
+#define HDMI_IC_TYPE_FLAVA3	2
+#define HDMI_IC_TYPE_VERDE	3
 
 struct icc_i2c_msg {
 	u8 code;

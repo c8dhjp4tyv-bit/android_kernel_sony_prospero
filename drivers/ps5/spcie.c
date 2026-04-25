@@ -416,8 +416,6 @@ static long icc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		u8 pattern;
 		if (copy_from_user(&pattern, (u8 __user *)arg, sizeof(u8)))
 			return -EFAULT;
-
-		pr_info("Setting fan pattern to %u\n", pattern);
 		return icc_fan_change_servo_pattern(pattern);
 	}
 
