@@ -138,6 +138,8 @@ static u64 last_lba(struct gendisk *disk)
 {
 #ifdef CONFIG_X86_PS5
 	if (strncmp(disk->disk_name, "nvme", 4) == 0) {
+		return div_u64(bdev_nr_bytes(disk->part0),
+			       queue_logical_block_size(disk->queue)) - 1ULL - PS5_M2_PART44_LBA_OFFSET;
 	} else
 #endif
 	return div_u64(bdev_nr_bytes(disk->part0),
