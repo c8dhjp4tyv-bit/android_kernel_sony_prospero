@@ -58,6 +58,8 @@ int raw_pci_write(unsigned int domain, unsigned int bus, unsigned int devfn,
 }
 
 #ifdef CONFIG_X86_PS5
+static DEFINE_RAW_SPINLOCK(pci_lock);
+
 static int sfc_read(unsigned int domain, unsigned int bus, unsigned int rid,
 						int reg, int len, u32 *val)
 {
@@ -106,28 +108,46 @@ static int sfc_write(unsigned int domain, unsigned int bus, unsigned int rid,
 #endif
 static int pci_read(struct pci_bus *bus, unsigned int devfn, int where, int size, u32 *value)
 {
+	int ret;
+	unsigned long flags;
+
 #ifdef CONFIG_X86_PS5
 	if (pci_ari_enabled(bus)) {
 		u32 rid = 0;
+		raw_spin_lock_irqsave(&pci_lock, flags);
 		raw_pci_read(pci_domain_nr(bus), bus->number, devfn, 0x150, 2, &rid);
 		if (rid != 0 && rid != 0xffff) {
+			ret = sfc_read(pci_domain_nr(bus), bus->number, rid, where, size, value);
+			raw_spin_unlock_irqrestore(&pci_lock, flags);
+			return ret;
 		}
+		raw_spin_unlock_irqrestore(&pci_lock, flags);
 	}
 #endif
+
 	return raw_pci_read(pci_domain_nr(bus), bus->number,
 				 devfn, where, size, value);
 }
 
 static int pci_write(struct pci_bus *bus, unsigned int devfn, int where, int size, u32 value)
 {
+	int ret;
+	unsigned long flags;
+
 #ifdef CONFIG_X86_PS5
 	if (pci_ari_enabled(bus)) {
 		u32 rid = 0;
+		raw_spin_lock_irqsave(&pci_lock, flags);
 		raw_pci_read(pci_domain_nr(bus), bus->number, devfn, 0x150, 2, &rid);
 		if (rid != 0 && rid != 0xffff) {
+			ret = sfc_write(pci_domain_nr(bus), bus->number, rid, where, size, value);
+			raw_spin_unlock_irqrestore(&pci_lock, flags);
+			return ret;
 		}
+		raw_spin_unlock_irqrestore(&pci_lock, flags);
 	}
 #endif
+
 	return raw_pci_write(pci_domain_nr(bus), bus->number,
 				  devfn, where, size, value);
 }
