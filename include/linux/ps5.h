@@ -48,6 +48,7 @@ void sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioConfig(void);
 void sceHdmiSetAudioMute(int mute);
 int getHdmiConfiguration(void);
+int isHdmiEnabled(void);
 
 int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode);
 int icc_configuration_set_cpu_info_bit(u8 *bit);

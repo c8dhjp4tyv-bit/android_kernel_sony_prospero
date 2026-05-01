@@ -100,6 +100,7 @@ struct i2c_context {
 
 static struct i2c_context i2c_ctx;
 
+static bool hdmi_is_enabled;
 static u8 hdmi_ic_type;
 static u8 tmds_polarity;
 static u8 tmds_ch_swap;
@@ -968,8 +969,15 @@ void sceControlHdmiEvent(u8 enable)
 	i2c_init(4);
 	i2c_cmd_5_4(enable);
 	i2c_exec();
+	hdmi_is_enabled = !!enable;
 }
 EXPORT_SYMBOL(sceControlHdmiEvent);
+
+int isHdmiEnabled(void)
+{
+	return hdmi_is_enabled;
+}
+EXPORT_SYMBOL(isHdmiEnabled);
 
 int getHdmiConfiguration(void)
 {
