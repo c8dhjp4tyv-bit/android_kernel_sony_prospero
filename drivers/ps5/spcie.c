@@ -2,6 +2,7 @@
 
 #include <linux/module.h>
 #include <linux/miscdevice.h>
+#include <linux/input.h>
 #include <linux/pci.h>
 #include <linux/ps5.h>
 #include <linux/dmi.h>
@@ -41,6 +42,7 @@ struct spcie_dev;
 struct spcie_icc_dev {
 	struct pci_dev *pdev;
 	struct spcie_dev *sdev;
+	struct input_dev *idev;
 	struct mutex lock;
 	wait_queue_head_t wq;
 	void __iomem *icc_doorbell_base;
@@ -389,12 +391,25 @@ int icc_fan_change_servo_pattern(u8 pattern)
 }
 EXPORT_SYMBOL(icc_fan_change_servo_pattern);
 
+static void button_notification_handler(struct icc_msg *msg)
+{
+	if (msg->msg_type == 0x8010) { // power button down
+		input_report_key(icc_dev->idev, KEY_POWER, 1);
+		input_sync(icc_dev->idev);
+	} else if (msg->msg_type == 0x8011) { // power button up
+		input_report_key(icc_dev->idev, KEY_POWER, 0);
+		input_sync(icc_dev->idev);
+	}
+}
+
 static int icc_notification_handler(u8 service_id, u8 *buf)
 {
 	struct icc_msg *msg = (struct icc_msg *)buf;
 
 	if (service_id == ICC_SERVICE_ID_HDMI) {
 		hdmi_notification_handler(msg);
+	} else if (service_id == ICC_SERVICE_ID_BUTTON) {
+		button_notification_handler(msg);
 	} else {
 		pr_info("service id: %x\n", service_id);
 		print_hex_dump(KERN_INFO, "event: ", DUMP_PREFIX_OFFSET, 16, 1,
@@ -478,6 +493,26 @@ static struct miscdevice icc_misc_device = {
 	.fops = &icc_fops,
 };
 
+static int spcie_power_button_init(struct spcie_icc_dev *icc_dev)
+{
+	icc_dev->idev = input_allocate_device();
+	if (!icc_dev->idev)
+		return -ENOMEM;
+
+	icc_dev->idev->name = "Power Button";
+	icc_dev->idev->phys = "pm/button/input0";
+	icc_dev->idev->id.bustype = BUS_HOST;
+	icc_dev->idev->dev.parent = NULL;
+	input_set_capability(icc_dev->idev, EV_KEY, KEY_POWER);
+
+	return input_register_device(icc_dev->idev);
+}
+
+static void spcie_power_button_remove(struct spcie_icc_dev *icc_dev)
+{
+	input_free_device(icc_dev->idev);
+}
+
 static int spcie_icc_init(struct spcie_dev *sdev)
 {
 	int vector, ret;
@@ -496,6 +531,10 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 	icc_dev->icc_doorbell_base = sdev->bar2 + ICC_DOORBELL_OFFSET;
 	icc_dev->icc_base = sdev->bar4;
+
+	ret = spcie_power_button_init(icc_dev);
+	if (ret)
+		return ret;
 
 	/* Clear status */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
@@ -542,6 +581,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 static int spcie_icc_remove(struct spcie_dev *sdev)
 {
+	spcie_power_button_remove(sdev->icc_dev);
 	misc_deregister(&icc_misc_device);
 	return 0;
 }
