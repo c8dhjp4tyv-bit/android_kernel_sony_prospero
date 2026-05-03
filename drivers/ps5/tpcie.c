@@ -185,20 +185,20 @@ static int tpcie_uart_init(struct tpcie_dev *tdev)
 
 	register_console(&tpcie_uart_console);
 
-	// Request IRQ for uart subfunc.
+	/* Request IRQ for uart subfunc */
 	vector = pci_irq_vector(tdev->pdev, TPCIE_SUBFUNC_UART);
 	ret = devm_request_irq(&tdev->pdev->dev, vector, uart_interrupt, 0, "uart", uart_dev);
 	if (ret)
 		goto err_unreg_tty;
 
-	// Special MSI configuration.
+	/* Special MSI configuration */
 	ret = irq_chip_compose_msi_msg(irq_get_irq_data(vector), &msg);
 	if (ret)
 		goto err_unreg_tty;
 
 	tcpie_config_msi(tdev, TPCIE_SUBFUNC_UART, &msg);
 
-	// Enable IRQs.
+	/* Enable IRQs */
 	writel(0x10, uart_dev->uart_base + 0x8);
 
 	return 0;
@@ -215,9 +215,8 @@ static void tpcie_uart_remove(struct tpcie_dev *tdev)
 	if (!uart_dev)
 		return;
 
-	// Disable IRQs.
-	if (uart_dev->uart_base)
-		writel(0, uart_dev->uart_base + 0x8);
+	/* Disable IRQs */
+	writel(0, uart_dev->uart_base + 0x8);
 
 	unregister_console(&tpcie_uart_console);
 

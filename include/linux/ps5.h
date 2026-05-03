@@ -50,6 +50,9 @@ void sceHdmiSetAudioMute(int mute);
 int getHdmiConfiguration(void);
 int isHdmiEnabled(void);
 
+int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
+int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);
+
 int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode);
 int icc_configuration_set_cpu_info_bit(u8 *bit);
 int icc_configuration_clear_cpu_info_bit(void);

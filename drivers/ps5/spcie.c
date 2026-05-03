@@ -4,6 +4,7 @@
 #include <linux/miscdevice.h>
 #include <linux/pci.h>
 #include <linux/ps5.h>
+#include <linux/dmi.h>
 
 #define PCI_DEVICE_ID_SPCIE	0x9107
 #define SPCIE_SUBFUNC_ICC	12
@@ -153,6 +154,48 @@ int icc_query(u8 *query, u8 *reply)
 }
 EXPORT_SYMBOL(icc_query);
 
+int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+
+	msg->service_id = ICC_SERVICE_ID_NVS;
+	msg->msg_type = 0;
+	msg->length = sizeof(*msg) + 6 + length;
+	msg->data[0] = 0;
+	msg->data[1] = partition;
+	*(u16 *)&msg->data[2] = offset;
+	*(u16 *)&msg->data[4] = length;
+	memcpy(&msg->data[6], data, length);
+
+	return icc_query(buf, buf);
+}
+EXPORT_SYMBOL(icc_nvs_write);
+
+int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+	int ret;
+
+	msg->service_id = ICC_SERVICE_ID_NVS;
+	msg->msg_type = 1;
+	msg->length = ICC_MSG_MIN_SIZE;
+	msg->data[0] = 0;
+	msg->data[1] = partition;
+	*(u16 *)&msg->data[2] = offset;
+	*(u16 *)&msg->data[4] = length;
+
+	ret = icc_query(buf, buf);
+	if (ret)
+		return ret;
+
+	memcpy(data, &msg->data[2], length);
+
+	return 0;
+}
+EXPORT_SYMBOL(icc_nvs_read);
+
 int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode)
 {
 	u8 buf[ICC_MSG_MAX_SIZE] = {};
@@ -267,17 +310,17 @@ int icc_button_enable_all_notifications(u8 enable)
 {
 	int ret;
 
-	// power button
+	/* power button */
 	ret = icc_button_enable_notification(0, enable);
 	if (ret)
 		return ret;
 
-	// eject button
+	/* eject button */
 	ret = icc_button_enable_notification(1, enable);
 	if (ret)
 		return ret;
 
-	// reset button
+	/* reset button */
 	ret = icc_button_enable_notification(2, enable);
 	if (ret)
 		return ret;
@@ -372,7 +415,7 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 		if (!intr_status)
 			break;
 
-		// Ack the interrupt.
+		/* Ack the interrupt */
 		writel(intr_status, icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
 
 		if (intr_status & ICC_SEND) {
@@ -454,29 +497,38 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	icc_dev->icc_doorbell_base = sdev->bar2 + ICC_DOORBELL_OFFSET;
 	icc_dev->icc_base = sdev->bar4;
 
-	// Clear status.
+	/* Clear status */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
 
-	// Request IRQ for icc subfunc.
+	/* Request IRQ for icc subfunc */
 	vector = pci_irq_vector(sdev->pdev, SPCIE_SUBFUNC_ICC);
 	ret = devm_request_irq(&sdev->pdev->dev, vector, icc_interrupt, 0, "icc", icc_dev);
 	if (ret)
 		return ret;
 
-	// Enable IRQs.
+	/* Enable IRQs */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
 
-	// Enable notifications.
+	/* Set DMI info */
+	static char hw_model[32] = {0}, hw_info[32] = {0};
+	if (icc_nvs_read(2, 0x30, 0x20, hw_model) == 0) {
+		dmi_set_system_info(DMI_PRODUCT_VERSION, hw_model);
+	}
+	if (icc_nvs_read(2, 0x10, 0x11, hw_info) == 0) {
+		dmi_set_system_info(DMI_PRODUCT_SERIAL, hw_info);
+	}
+
+	/* Enable notifications */
 	icc_button_enable_all_notifications(1);
 	icc_thermal_enable_notification(1);
 
-	// Set LED to white dim.
+	/* Set LED to white dim */
 	icc_indicator_set_led_white(0);
 
-	// Enable SuperSpeed-USB-C port.
+	/* Enable SuperSpeed-USB-C port */
 	icc_usbc_set_pdcon_op_mode(0, 5);
 
-	// Initialize HDMI.
+	/* Initialize HDMI */
 	getHdmiConfiguration();
 	sceControlHdmiEvent(1);
 	sceHdmiInitVideoConfig();
