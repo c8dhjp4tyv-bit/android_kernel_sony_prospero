@@ -697,7 +697,7 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 	i2c_write(0x700a, 0x02);
 	i2c_write(0x705f, 0x80);
 	i2c_end_block();
-	i2c_delay(500);
+	i2c_delay(700);
 	i2c_write(0x7a8b, 0x00);
 	i2c_cmd_5_3(0x01);
 	i2c_exec();
@@ -1036,7 +1036,7 @@ bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
 
 	return false;
 }
-EXPORT_SYMBOL(isHdmiModeSupported);
+EXPORT_SYMBOL(isHdmiModeValid);
 
 const struct drm_edid *real_edid = NULL;
 
