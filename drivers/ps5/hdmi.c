@@ -607,10 +607,10 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode)
 	i2c_write(0x7009, 0x00);
 	i2c_write(0x7040, 0x42);
 	i2c_write(0x7225, 0x28);
-	if (vic == 16) {
+	if (vic == 16 || vic == 63) {
 		/* Set VIC and content type */
-		i2c_write_data(0x7227, (u8[]){0x10, 0x00}, 2);
-		i2c_write_data(0x7070, (u8[]){0x10, 0x10, 0x00, 0x00, 0x00, 0x00}, 6);
+		i2c_write_data(0x7227, (u8[]){vic, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){vic, vic, 0x00, 0x00, 0x00, 0x00}, 6);
 	} else if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){0x04, 0x00}, 2);
@@ -1030,6 +1030,7 @@ bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
 
 	switch (vic) {
 	case 16: /* 1080p60 */
+	case 63: /* 1080p120 */
 	case 97: /* 2160p60 */
 		return true;
 	}
