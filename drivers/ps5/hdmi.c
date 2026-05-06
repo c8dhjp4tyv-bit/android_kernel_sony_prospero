@@ -589,8 +589,11 @@ static void mask_7203(void)
 	i2c_exec();
 }
 
-static void setHdmiBasicVideoConfigFlava3(int w, int h, int hz)
+static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode)
 {
+	u8 vic = drm_match_cea_mode(mode);
+	int hz = drm_mode_vrefresh(mode);
+
 	i2c_init(1);
 	i2c_mask(0x7021, 0x00, 0xf0);
 	i2c_delay(500);
@@ -603,17 +606,16 @@ static void setHdmiBasicVideoConfigFlava3(int w, int h, int hz)
 	i2c_write(0x7005, 0x80);
 	i2c_write(0x7009, 0x00);
 	i2c_write(0x7040, 0x42);
-	/* Set colorimetry and aspect ratio (HDTV and 16:9) */
-	i2c_write(0x7225, 0x20 | 0x08);
-	if (h == 1080) {
+	i2c_write(0x7225, 0x28);
+	if (vic == 16) {
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){0x10, 0x00}, 2);
 		i2c_write_data(0x7070, (u8[]){0x10, 0x10, 0x00, 0x00, 0x00, 0x00}, 6);
-	} else if (h == 1440) {
+	} else if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){0x04, 0x00}, 2);
 		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0xfb}, 6);
-	} else if (h == 2160) {
+	} else if (vic == 97) {
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){0x06, 0x00}, 2);
 		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 6);
@@ -633,7 +635,7 @@ static void setHdmiBasicVideoConfigFlava3(int w, int h, int hz)
 	}
 	i2c_write(0x10e7, 0xff);
 	i2c_write(0x7202, 0x20);
-	if (h == 2160) {
+	if (vic == 97) {
 		i2c_write(0x7072, 0x01);
 		i2c_write(0x7074, 0x07);
 		i2c_write(0x7206, 0x80);
@@ -648,13 +650,15 @@ static void setHdmiBasicVideoConfigFlava3(int w, int h, int hz)
 	i2c_exec();
 }
 
-static void setVideoAdditionalConfigFlava3(int w, int h, int hz)
+static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 {
+	u8 vic = drm_match_cea_mode(mode);
+
 	i2c_init(1);
 	i2c_waitset(0x10e7, 0x80);
-	if (h == 2160) {
+	if (vic == 97) {
 		/* Set VIC */
-		i2c_mask(0x7227, 97, 0xff);
+		i2c_mask(0x7227, vic, 0xff);
 	}
 	/* Enable IT content */
 	i2c_mask(0x7226, 1 << 7, 0x80);
@@ -664,7 +668,7 @@ static void setVideoAdditionalConfigFlava3(int w, int h, int hz)
 	i2c_waitclear(0x7204, 0x40);
 	i2c_delay(10);
 	i2c_begin_block();
-	if (h == 2160) {
+	if (vic == 97) {
 		i2c_write(0x7019, 0x01);
 	} else {
 		i2c_write(0x7019, 0x00);
@@ -680,12 +684,12 @@ static void setVideoAdditionalConfigFlava3(int w, int h, int hz)
 	i2c_waitclear(0x7a84, 0x01);
 	i2c_begin_block();
 	i2c_write(0x7a8b, 0x05);
-	if (h == 2160) {
+	if (vic == 97) {
 		i2c_write(0x7c00, 0x03);
 		i2c_write_data(0x7a80, (u8[]){0xa8, 0x20, 0x00, 0x80}, 4);
 	}
 	i2c_end_block();
-	if (h == 2160) {
+	if (vic == 97) {
 		i2c_waitclear(0x7a84, 0x01);
 	}
 	i2c_begin_block();
@@ -699,15 +703,15 @@ static void setVideoAdditionalConfigFlava3(int w, int h, int hz)
 	i2c_exec();
 }
 
-static void setHdmiVideoConfigFlava3(int w, int h, int hz)
+static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode)
 {
 	configParamFlava3Pre();
 	configLinkTrainingFlava3();
-	setHdmiBasicVideoConfigFlava3(w, h, hz);
+	setHdmiBasicVideoConfigFlava3(mode);
 	initHdmiPhyForFlava3_1st();
 	initHdmiPhyForFlava3_2nd();
 	mask_7203();
-	setVideoAdditionalConfigFlava3(w, h, hz);
+	setVideoAdditionalConfigFlava3(mode);
 }
 
 static void setHdmiAudioConfigBasic(void)
@@ -783,11 +787,11 @@ static void initVerde(void)
 	i2c_exec();
 }
 
-static void linkConfigVerde(int w, int h, int hz)
+static void linkConfigVerde(const struct drm_display_mode *mode)
 {
 	i2c_init(0);
 	i2c_mask(0x105, 0x00, 0x40);
-	if (h == 1440) {
+	if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
 		i2c_cmd_2_1(0x400, 0x03);
 	}
 	i2c_begin_block();
@@ -830,15 +834,17 @@ static void setTmdsConfigVerde(void)
 	i2c_exec();
 }
 
-static void setHdmiBasicVideoConfigVerde(int w, int h, int hz)
+static void setHdmiBasicVideoConfigVerde(const struct drm_display_mode *mode)
 {
+	u8 vic = drm_match_cea_mode(mode);
+
 	i2c_init(0);
 	i2c_begin_block();
-	if (h == 1080) {
+	if (vic == 16) {
 		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0xef, 0x00, 0x28, 0x08, 0x10, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
-	} else if (h == 1440) {
+	} else if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
 		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0xff, 0x00, 0x28, 0x08, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
-	} else if (h == 2160) {
+	} else if (vic == 97) {
 		i2c_write_data(0x3058, (u8[]){0x02, 0x0d, 0x9e, 0x00, 0x28, 0x08, 0x61, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 18);
 	}
 	i2c_write_data(0x31d0, (u8[]){0x01, 0x19, 0x5f, 0x53, 0x43, 0x45, 0x49, 0x00, 0x00, 0x00, 0x00, 0x50, 0x53, 0x35, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08}, 28);
@@ -863,12 +869,12 @@ static void setHdmiBasicVideoConfigVerde(int w, int h, int hz)
 	i2c_exec();
 }
 
-static void setHdmiVideoConfigVerde(int w, int h, int hz)
+static void setHdmiVideoConfigVerde(const struct drm_display_mode *mode)
 {
-	linkConfigVerde(w, h, hz);
+	linkConfigVerde(mode);
 	configDpLinkTrainingVerde();
 	setTmdsConfigVerde();
-	setHdmiBasicVideoConfigVerde(w, h, hz);
+	setHdmiBasicVideoConfigVerde(mode);
 }
 
 static void setAudioConfigForVerde(void)
@@ -920,12 +926,12 @@ void sceHdmiInitVideoConfig(void)
 }
 EXPORT_SYMBOL(sceHdmiInitVideoConfig);
 
-void sceHdmiSetVideoConfig(int w, int h, int hz)
+void sceHdmiSetVideoConfig(const struct drm_display_mode *mode)
 {
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		setHdmiVideoConfigFlava3(w, h, hz);
+		setHdmiVideoConfigFlava3(mode);
 	} else {
-		setHdmiVideoConfigVerde(w, h, hz);
+		setHdmiVideoConfigVerde(mode);
 	}
 }
 EXPORT_SYMBOL(sceHdmiSetVideoConfig);
@@ -1009,6 +1015,28 @@ int getHdmiConfiguration(void)
 	return 0;
 }
 EXPORT_SYMBOL(getHdmiConfiguration);
+
+bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
+{
+	u8 vic = drm_match_cea_mode(mode);
+
+	if (force_1080p)
+		return vic == 16; /* 1080p60 */
+
+	/* 1440p */
+	if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
+		return mode->clock == 241500 || mode->clock == 241700;
+	}
+
+	switch (vic) {
+	case 16: /* 1080p60 */
+	case 97: /* 2160p60 */
+		return true;
+	}
+
+	return false;
+}
+EXPORT_SYMBOL(isHdmiModeSupported);
 
 const struct drm_edid *real_edid = NULL;
 

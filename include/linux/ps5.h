@@ -2,6 +2,7 @@
 #define _LINUX_PS5_H
 
 #include <linux/types.h>
+#include <drm/drm_modes.h>
 
 #define ICC_MSG_MIN_SIZE	0x20
 #define ICC_MSG_MAX_SIZE 	0x7f0
@@ -43,12 +44,13 @@ int icc_query(u8 *query, u8 *reply);
 
 void sceControlHdmiEvent(u8 enable);
 void sceHdmiInitVideoConfig(void);
-void sceHdmiSetVideoConfig(int w, int h, int hz);
+void sceHdmiSetVideoConfig(const struct drm_display_mode *mode);
 void sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioConfig(void);
 void sceHdmiSetAudioMute(int mute);
 int getHdmiConfiguration(void);
 int isHdmiEnabled(void);
+bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);
