@@ -714,7 +714,7 @@ static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode)
 	setVideoAdditionalConfigFlava3(mode);
 }
 
-static void setHdmiAudioConfigBasic(void)
+static void setHdmiAudioConfigBasic(int channels)
 {
 	i2c_init(2);
 	i2c_begin_block();
@@ -731,15 +731,24 @@ static void setHdmiAudioConfigBasic(void)
 	i2c_mask(0x70af, 0x06, 0x06);
 	i2c_mask(0x70b3, 0x02, 0x0f);
 	i2c_mask(0x70ae, 0x80, 0xe0);
-	i2c_mask(0x70ae, 0x05, 0x07);
+	i2c_mask(0x70ae, max(1, channels - 1), 0x07);
 	i2c_mask(0x70ac, 0x01, 0x21);
 	i2c_mask(0x70ab, 0x81, 0x89);
 	i2c_mask(0x70a9, 0x08, 0x08);
 	i2c_exec();
 }
 
-static void setAudioConfigAdditional(void)
+static void setAudioConfigAdditional(int channels)
 {
+	u8 val = 0x00;
+	switch (channels) {
+	case 3: val = 0x02; break;
+	case 4: val = 0x03; break;
+	case 5: val = 0x09; break;
+	case 6: val = 0x0b; break;
+	case 7: val = 0x11; break;
+	case 8: val = 0x13; break;
+	}
 	i2c_init(2);
 	i2c_mask(0x70b0, 0x00, 0xff);
 	i2c_mask(0x70b1, 0x79, 0xff);
@@ -753,7 +762,7 @@ static void setAudioConfigAdditional(void)
 	i2c_write(0x7011, 0xa2);
 	i2c_end_block();
 	i2c_waitset(0x10e7, 0xa2);
-	i2c_mask(0x7267, 0x0b, 0xff);
+	i2c_mask(0x7267, val, 0xff);
 	i2c_write(0x7204, 0x10);
 	i2c_waitclear(0x7204, 0x10);
 	i2c_write(0x10e7, 0xff);
@@ -763,10 +772,10 @@ static void setAudioConfigAdditional(void)
 	i2c_exec();
 }
 
-static void sceHdmiSetAudioConfigFlava3(void)
+static void sceHdmiSetAudioConfigFlava3(int channels)
 {
-	setHdmiAudioConfigBasic();
-	setAudioConfigAdditional();
+	setHdmiAudioConfigBasic(channels);
+	setAudioConfigAdditional(channels);
 }
 
 static void initVerde(void)
@@ -877,7 +886,7 @@ static void setHdmiVideoConfigVerde(const struct drm_display_mode *mode)
 	setHdmiBasicVideoConfigVerde(mode);
 }
 
-static void setAudioConfigForVerde(void)
+static void setAudioConfigForVerde(int channels)
 {
 	i2c_init(2);
 	i2c_waitclear(0x102, 0x80);
@@ -908,9 +917,9 @@ static void setAudioConfigForVerde(void)
 	i2c_exec();
 }
 
-static void sceHdmiSetAudioConfigVerde(void)
+static void sceHdmiSetAudioConfigVerde(int channels)
 {
-	setAudioConfigForVerde();
+	setAudioConfigForVerde(channels);
 }
 
 void sceHdmiInitVideoConfig(void)
@@ -948,12 +957,12 @@ void sceHdmiDeviceSetVideoMute(int mute)
 }
 EXPORT_SYMBOL(sceHdmiDeviceSetVideoMute);
 
-void sceHdmiSetAudioConfig(void)
+void sceHdmiSetAudioConfig(int channels)
 {
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		sceHdmiSetAudioConfigFlava3();
+		sceHdmiSetAudioConfigFlava3(channels);
 	} else {
-		sceHdmiSetAudioConfigVerde();
+		sceHdmiSetAudioConfigVerde(channels);
 	}
 }
 EXPORT_SYMBOL(sceHdmiSetAudioConfig);
