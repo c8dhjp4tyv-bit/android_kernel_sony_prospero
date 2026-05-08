@@ -42,7 +42,7 @@ enum icc_service_id {
 
 int icc_query(u8 *query, u8 *reply);
 
-void sceControlHdmiEvent(u8 enable);
+void hdmiSystemResume(void);
 void sceHdmiInitVideoConfig(void);
 void sceHdmiSetVideoConfig(const struct drm_display_mode *mode);
 void sceHdmiSetAudioConfig(int channels);
@@ -59,6 +59,7 @@ int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode);
 int icc_configuration_set_cpu_info_bit(u8 *bit);
 int icc_configuration_clear_cpu_info_bit(void);
 
+__noreturn void icc_power_suspend(int keep);
 void __noreturn icc_power_shutdown(void);
 void __noreturn icc_power_reboot(void);
 
@@ -72,5 +73,8 @@ int icc_indicator_set_led_white(u8 level);
 int icc_fan_change_servo_pattern(u8 pattern);
 
 void hdmi_notification_handler(struct icc_msg *msg);
+
+void mp1_set_pm1_addr(u64 addr);
+int mp1_set_sleep_entry(void);
 
 #endif /* _LINUX_PS5_H */

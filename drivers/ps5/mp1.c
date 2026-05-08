@@ -4,6 +4,7 @@
 #include <linux/miscdevice.h>
 #include <linux/delay.h>
 #include <linux/smp.h>
+#include <linux/ps5.h>
 #include <asm/amd/node.h>
 
 #define MP1_IOC_MAGIC		'M'
@@ -31,6 +32,14 @@
 #define MP1_C2PMSG_81		0x3b10a44
 #define MP1_C2PMSG_82		0x3b10a48
 #define MP1_C2PMSG_90		0x3b10a68
+
+#define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressHigh	0x16
+#define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressLow	0x17
+#define PPSMC_MSG_UniversalModeEntry			0x22
+#define PPSMC_MSG_UniversalModeExit			0x23
+#define PPSMC_MSG_SleepEntry				0x24
+#define PPSMC_MSG_GfxCacWeightOperation			0x2F
+#define PPSMC_MSG_L3CacWeightOperation			0x30
 
 struct mp1_msg {
 	u32 arg;
@@ -183,6 +192,35 @@ static int mp1fw_sendmsg(struct mp1_msg *msg, u8 msgid)
 	return 0;
 }
 
+static int mp1_configure_s3_pwr_off_reg_addr_high(u64 addr)
+{
+	struct mp1_msg msg = {};
+	msg.arg = addr >> 32;
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_ConfigureS3PwrOffRegisterAddressHigh);
+}
+
+static int mp1_configure_s3_pwr_off_reg_addr_low(u64 addr)
+{
+	struct mp1_msg msg = {};
+	msg.arg = addr & 0xffffffff;
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_ConfigureS3PwrOffRegisterAddressLow);
+}
+
+void mp1_set_pm1_addr(u64 addr)
+{
+	mp1_configure_s3_pwr_off_reg_addr_high(addr);
+	mp1_configure_s3_pwr_off_reg_addr_low(addr);
+}
+EXPORT_SYMBOL(mp1_set_pm1_addr);
+
+int mp1_set_sleep_entry(void)
+{
+	struct mp1_msg msg = {};
+	msg.arg = 3; /* S3 */
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_SleepEntry);
+}
+EXPORT_SYMBOL(mp1_set_sleep_entry);
+
 static int mp1_universal_mode_enter(u32 *params)
 {
 	struct mp1_msg msg = {};
@@ -193,13 +231,13 @@ static int mp1_universal_mode_enter(u32 *params)
 	pcirc_smn_write(MP1_C2PMSG_59, params[4]);
 
 	msg.arg = params[0];
-	return mp1fw_sendmsg(&msg, 0x22);
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_UniversalModeEntry);
 }
 
 static int mp1_universal_mode_exit(void)
 {
 	struct mp1_msg msg = {};
-	return mp1fw_sendmsg(&msg, 0x23);
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_UniversalModeExit);
 }
 
 static int mp1_bapm_set_gfx_cacw(int index, int weight)
@@ -208,7 +246,7 @@ static int mp1_bapm_set_gfx_cacw(int index, int weight)
 	msg.arg = index | 0x20000;
 	msg.extra_arg = weight;
 	msg.extra = 1;
-	return mp1fw_sendmsg(&msg, 0x2f);
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_GfxCacWeightOperation);
 }
 
 static int mp1_bapm_set_l3_cacw(int index, int weight)
@@ -217,7 +255,7 @@ static int mp1_bapm_set_l3_cacw(int index, int weight)
 	msg.arg = index | 0x20000;
 	msg.extra_arg = weight;
 	msg.extra = 1;
-	return mp1fw_sendmsg(&msg, 0x30);
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_L3CacWeightOperation);
 }
 
 static int mp1_bapm_write_param(int index, int param)

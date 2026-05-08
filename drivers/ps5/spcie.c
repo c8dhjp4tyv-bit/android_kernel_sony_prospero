@@ -249,6 +249,30 @@ int icc_configuration_clear_cpu_info_bit(void)
 }
 EXPORT_SYMBOL(icc_configuration_clear_cpu_info_bit);
 
+__noreturn void icc_power_suspend(int keep)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+
+	msg->service_id = ICC_SERVICE_ID_POWER;
+	msg->msg_type = 1;
+	msg->length = ICC_MSG_MIN_SIZE;
+	msg->data[0] = 1; // with eap
+	msg->data[1] = 1;
+	msg->data[2] = 1;
+	msg->data[3] = 0;
+	msg->data[4] = 1;
+	*(u16 *)&msg->data[5] = (2 * (keep != 0)) | 0x30;
+	*(u16 *)&msg->data[7] = 0;
+
+	icc_query(buf, buf);
+	local_irq_disable();
+	wbinvd();
+	mp1_set_sleep_entry();
+	while (1);
+}
+EXPORT_SYMBOL(icc_power_suspend);
+
 __noreturn void icc_power_shutdown(void)
 {
 	u8 buf[ICC_MSG_MAX_SIZE] = {};
@@ -569,7 +593,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 	/* Initialize HDMI */
 	getHdmiConfiguration();
-	sceControlHdmiEvent(1);
+	hdmiSystemResume();
 	sceHdmiInitVideoConfig();
 
 	ret = misc_register(&icc_misc_device);
