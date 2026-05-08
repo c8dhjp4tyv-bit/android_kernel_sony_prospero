@@ -263,7 +263,7 @@ __noreturn void icc_power_shutdown(void)
 	msg->data[1] = 0; // shutdown
 	msg->data[2] = 2; // depth
 	msg->data[3] = 0; // cause
-	msg->data[4] = 2; // hand
+	msg->data[4] = 1; // hand
 	*(u32 *)&msg->data[5] = 0;
 
 	icc_query(buf, buf);
@@ -285,7 +285,7 @@ __noreturn void icc_power_reboot(void)
 	msg->data[1] = 1; // reboot
 	msg->data[2] = 2; // depth
 	msg->data[3] = 0; // cause
-	msg->data[4] = 2; // hand
+	msg->data[4] = 1; // hand
 	*(u32 *)&msg->data[5] = 0;
 
 	icc_query(buf, buf);
