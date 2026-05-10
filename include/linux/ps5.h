@@ -40,6 +40,12 @@ enum icc_service_id {
 	ICC_SERVICE_ID_FLOYD		= 0x9a,
 };
 
+u32 spcie_get_chip_id(void);
+u32 spcie_get_revision_id(void);
+u32 spcie_bar2_180000_read(u32 reg);
+void spcie_bar2_180000_write(u32 reg, u32 val);
+u32 spcie_pervasive0_4000_read(u32 reg);
+
 int icc_query(u8 *query, u8 *reply);
 
 void hdmiSystemResume(void);
