@@ -877,8 +877,8 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 
 static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode)
 {
-	configParamFlava3Pre();
-	configLinkTrainingFlava3();
+	// configParamFlava3Pre();
+	// configLinkTrainingFlava3();
 	setHdmiBasicVideoConfigFlava3(mode);
 	initHdmiPhyForFlava3_1st();
 	initHdmiPhyForFlava3_2nd();
