@@ -212,12 +212,6 @@ err_unreg_tty:
 
 static void tpcie_uart_remove(struct tpcie_dev *tdev)
 {
-	if (!uart_dev)
-		return;
-
-	/* Disable IRQs */
-	writel(0, uart_dev->uart_base + 0x8);
-
 	unregister_console(&tpcie_uart_console);
 
 	if (uart_dev->tty_drv) {
@@ -226,6 +220,12 @@ static void tpcie_uart_remove(struct tpcie_dev *tdev)
 	}
 
 	tty_port_destroy(&uart_dev->tty_port);
+}
+
+static void tpcie_uart_shutdown(struct tpcie_dev *tdev)
+{
+	/* Disable IRQs */
+	writel(0, uart_dev->uart_base + 0x8);
 }
 
 static int tpcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -274,6 +274,14 @@ static void tpcie_remove(struct pci_dev *pdev)
 	}
 }
 
+static void tpcie_shutdown(struct pci_dev *pdev)
+{
+	struct tpcie_dev *tdev = pci_get_drvdata(pdev);
+	if (tdev) {
+		tpcie_uart_shutdown(tdev);
+	}
+}
+
 static const struct pci_device_id tpcie_ids[] = {
 	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_TPCIE) },
 	{ 0, }
@@ -285,6 +293,7 @@ static struct pci_driver tpcie_driver = {
 	.id_table	= tpcie_ids,
 	.probe		= tpcie_probe,
 	.remove		= tpcie_remove,
+	.shutdown	= tpcie_shutdown,
 };
 
 module_pci_driver(tpcie_driver);

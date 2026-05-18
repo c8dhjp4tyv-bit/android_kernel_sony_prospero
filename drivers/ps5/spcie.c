@@ -614,6 +614,16 @@ static int spcie_icc_remove(struct spcie_dev *sdev)
 	return 0;
 }
 
+static int spcie_icc_shutdown(struct spcie_dev *sdev)
+{
+	icc_fan_change_servo_pattern(0);
+
+	/* Disable IRQs */
+	writel(0, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
+
+	return 0;
+}
+
 u32 spcie_get_chip_id(void)
 {
 	return spcie_chip_revision_id & 0xff0000;
@@ -859,6 +869,14 @@ static void spcie_remove(struct pci_dev *pdev)
 	}
 }
 
+static void spcie_shutdown(struct pci_dev *pdev)
+{
+	struct spcie_dev *sdev = pci_get_drvdata(pdev);
+	if (sdev) {
+		spcie_icc_shutdown(sdev);
+	}
+}
+
 static const struct pci_device_id spcie_ids[] = {
 	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_SPCIE) },
 	{ 0, }
@@ -870,6 +888,7 @@ static struct pci_driver spcie_driver = {
 	.id_table	= spcie_ids,
 	.probe		= spcie_probe,
 	.remove		= spcie_remove,
+	.shutdown	= spcie_shutdown,
 };
 
 module_pci_driver(spcie_driver);
