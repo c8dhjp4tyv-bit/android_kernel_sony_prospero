@@ -5,8 +5,8 @@
  * Based on the MediaTek Star Ethernet MAC (mtk_star_emac).
  */
 
-#ifndef _PS5_GBE_H
-#define _PS5_GBE_H
+#ifndef _MTS_H
+#define _MTS_H
 
 #include <linux/types.h>
 #include <linux/bits.h>
@@ -178,4 +178,4 @@ static inline void gbe_clr(struct gbe_priv *p, u32 reg, u32 bits)
 
 int gbe_phy_init(struct gbe_priv *p);
 
-#endif /* _PS5_GBE_H */
+#endif /* _MTS_H */

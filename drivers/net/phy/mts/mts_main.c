@@ -18,9 +18,8 @@
 
 #include "mts.h"
 
-#define GBE_VENDOR_ID	0x104d
-#define GBE_DEVICE_ID	0x9104
-#define GBE_GLUE_ID	0x9107
+#define PCI_DEVICE_ID_GBE	0x9104
+#define PCI_DEVICE_ID_SPCIE	0x9107
 
 static void gbe_write_mac(struct gbe_priv *p, const u8 *addr)
 {
@@ -34,7 +33,7 @@ static int gbe_glue_map(struct gbe_priv *p)
 {
 	struct pci_dev *glue;
 
-	glue = pci_get_device(GBE_VENDOR_ID, GBE_GLUE_ID, NULL);
+	glue = pci_get_device(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_SPCIE, NULL);
 	if (!glue)
 		return -ENODEV;
 
@@ -692,6 +691,9 @@ static int gbe_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	u8 mac[ETH_ALEN];
 	int ret;
 
+	if (!spcie_is_initialized())
+		return -EPROBE_DEFER;
+
 	ret = pcim_enable_device(pdev);
 	if (ret)
 		return ret;
@@ -789,7 +791,7 @@ static void gbe_remove(struct pci_dev *pdev)
 }
 
 static const struct pci_device_id gbe_pci_tbl[] = {
-	{ PCI_DEVICE(GBE_VENDOR_ID, GBE_DEVICE_ID) },
+	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_GBE) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, gbe_pci_tbl);

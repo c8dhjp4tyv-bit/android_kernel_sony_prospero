@@ -40,6 +40,8 @@ enum icc_service_id {
 	ICC_SERVICE_ID_FLOYD		= 0x9a,
 };
 
+bool spcie_is_initialized(void);
+
 u32 spcie_get_chip_id(void);
 u32 spcie_get_revision_id(void);
 u32 spcie_bar2_180000_read(u32 reg);
@@ -55,7 +57,6 @@ void sceHdmiSetAudioConfig(int channels);
 void sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioMute(int mute);
 int getHdmiConfiguration(void);
-int isHdmiEnabled(void);
 bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);

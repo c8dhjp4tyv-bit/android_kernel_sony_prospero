@@ -100,7 +100,6 @@ struct i2c_context {
 
 static struct i2c_context i2c_ctx;
 
-static bool hdmi_is_enabled;
 static u8 hdmi_ic_type;
 static u8 tmds_polarity;
 static u8 tmds_ch_swap;
@@ -517,7 +516,6 @@ static void sceControlHdmiEvent(u8 enable)
 	i2c_init(4);
 	i2c_cmd_5_4(enable);
 	i2c_exec();
-	hdmi_is_enabled = !!enable;
 }
 
 void hdmiSystemResume(void)
@@ -525,16 +523,16 @@ void hdmiSystemResume(void)
 	sceSetBackToUnpluggedSequence();
 	sceSetBackToWaitResolutionSequence();
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		// i2c_cmd_4_2();
+		i2c_cmd_4_2();
 		// sceSetHdcpSequence1st();
 		// sceSetHdcpSequence2nd();
 		// sceSetHdcpSequence3rd();
-		// sceSetEdidSequence(0);
-		// sceSetEdidSequence(1);
-		// sceSetEdidSequence(2);
-		// sceSetEdidSequence(3);
-		// sceSetWaitPllSequence();
-		// unk_akv();
+		sceSetEdidSequence(0);
+		sceSetEdidSequence(1);
+		sceSetEdidSequence(2);
+		sceSetEdidSequence(3);
+		sceSetWaitPllSequence();
+		unk_akv();
 	}
 	sceControlHdmiEvent(1);
 }
@@ -765,7 +763,7 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode)
 
 	i2c_init(1);
 	i2c_mask(0x7021, 0x00, 0xf0);
-	i2c_delay(300);
+	i2c_delay(500);
 	i2c_begin_block();
 	i2c_write(0x100c, 0x01);
 	i2c_write_data(0x68a0, (u8[]){0x96, 0x04}, 2);
@@ -866,7 +864,7 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 	i2c_write(0x700a, 0x02);
 	i2c_write(0x705f, 0x80);
 	i2c_end_block();
-	i2c_delay(500);
+	i2c_delay(700);
 	i2c_write(0x7a8b, 0x00);
 	i2c_cmd_5_3(0x01);
 	i2c_exec();
@@ -1148,12 +1146,6 @@ void sceHdmiSetAudioMute(int mute)
 	i2c_exec();
 }
 EXPORT_SYMBOL(sceHdmiSetAudioMute);
-
-int isHdmiEnabled(void)
-{
-	return hdmi_is_enabled;
-}
-EXPORT_SYMBOL(isHdmiEnabled);
 
 int getHdmiConfiguration(void)
 {

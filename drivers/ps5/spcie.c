@@ -85,6 +85,7 @@ struct spcie_dev {
 static struct spcie_dev *sdev;
 static struct spcie_icc_dev *icc_dev;
 
+static bool spcie_initialized = false;
 static u32 spcie_chip_revision_id = 0;
 
 static const u8 indicator_white_dim[] = {
@@ -801,6 +802,12 @@ static int spcie_icc_shutdown(struct spcie_dev *sdev)
 	return 0;
 }
 
+bool spcie_is_initialized(void)
+{
+	return spcie_initialized;
+}
+EXPORT_SYMBOL(spcie_is_initialized);
+
 u32 spcie_get_chip_id(void)
 {
 	return spcie_chip_revision_id & 0xff0000;
@@ -1032,6 +1039,8 @@ static int spcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		pci_free_irq_vectors(pdev);
 		return ret;
 	}
+
+	spcie_initialized = true;
 
 	pci_set_drvdata(pdev, sdev);
 	return 0;
