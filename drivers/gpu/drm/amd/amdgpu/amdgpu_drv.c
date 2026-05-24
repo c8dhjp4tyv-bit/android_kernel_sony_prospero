@@ -2350,6 +2350,8 @@ static int amdgpu_pci_probe(struct pci_dev *pdev,
 
 #ifdef CONFIG_X86_PS5
 	{
+		if (!spcie_is_initialized())
+			return -EPROBE_DEFER;
 	}
 #endif
 	if ((pdev->class >> 8) == PCI_CLASS_DISPLAY_VGA ||
