@@ -73,10 +73,12 @@ int icc_button_enable_notification(u8 type, u8 enable);
 int icc_button_enable_all_notifications(u8 enable);
 int icc_thermal_enable_notification(u8 enable);
 
-int icc_indicator_set_led(u8 setting[], size_t setting_size);
+int icc_indicator_set_led(const u8 setting[], size_t setting_size);
 int icc_indicator_set_led_white(u8 level);
 
 int icc_fan_change_servo_pattern(u8 pattern);
+int icc_fan_update_param(const u8 *param);
+int icc_fan_update_autoservo_param(void);
 
 void hdmi_notification_handler(struct icc_msg *msg);
 
