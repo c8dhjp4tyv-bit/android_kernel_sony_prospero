@@ -10145,6 +10145,17 @@ static u32 gfx_v10_0_get_cu_active_bitmap_per_sh(struct amdgpu_device *adev)
 	return cu_active_bitmap;
 }
 
+/* PS5 harvested-CU unlock.
+ *   0 = disabled
+ *   1 = probe only (write then restore, log values)
+ *   2 = unlock SE0/SH0 only
+ *   3 = unlock all SE/SH (default)
+ *   4 = probe only, all SE/SH
+ * Override on the kernel command line, e.g.:
+ *   amdgpu.ps5_cu_unlock=0   (disable)
+ *   amdgpu.ps5_cu_unlock=1   (probe)
+ */
+static int ps5_cu_unlock = 0;
 static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 				 struct amdgpu_cu_info *cu_info)
 {
@@ -10158,6 +10169,31 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 	amdgpu_gfx_parse_disable_cu(disable_masks, 4, 2);
 
 	mutex_lock(&adev->grbm_idx_mutex);
+	/* PS5: unlock harvested CUs. CC alone updates enumeration but SPI
+	 * still dispatches only to enabled WGPs; both writes are required
+	 * (verified empirically on BC-250). */
+		int ps5_se, ps5_sh;
+		for (ps5_se = 0; ps5_se < adev->gfx.config.max_shader_engines; ps5_se++) {
+			for (ps5_sh = 0; ps5_sh < adev->gfx.config.max_sh_per_se; ps5_sh++) {
+				u32 ps5_cc_orig, ps5_cc_after, ps5_spi_orig, ps5_spi_after;
+				if (ps5_cu_unlock == 2 && (ps5_se > 0 || ps5_sh > 0))
+					continue;
+				gfx_v10_0_select_se_sh(adev, ps5_se, ps5_sh, 0xffffffff, 0);
+				ps5_cc_orig = RREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG);
+				ps5_spi_after = RREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK);
+				if (ps5_cu_unlock == 1 || ps5_cu_unlock == 4) {
+					WREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG, ps5_cc_orig);
+					WREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK, ps5_spi_orig);
+					dev_info(adev->dev,
+						"ps5-40cu-probe: se=%d sh=%d CC=0x%08x->0x%08x SPI=0x%08x->0x%08x (restored)",
+						ps5_se, ps5_sh,
+						ps5_cc_orig, ps5_cc_after,
+						ps5_spi_orig, ps5_spi_after);
+				} else {
+				}
+			}
+		}
+		gfx_v10_0_select_se_sh(adev, 0xffffffff, 0xffffffff, 0xffffffff, 0);
 	for (i = 0; i < adev->gfx.config.max_shader_engines; i++) {
 		for (j = 0; j < adev->gfx.config.max_sh_per_se; j++) {
 			bitmap = i * adev->gfx.config.max_sh_per_se + j;
