@@ -5,10 +5,8 @@
 #include <linux/types.h>
 #include <linux/io.h>
 
-#define SALINA_VENDOR_ID	0x104d
-#define SALINA_SATA_ID_A	0x9105
-#define SALINA_SATA_ID_B	0x9106
-#define SALINA_GLUE_ID		0x9107
+#define PCI_DEVICE_ID_AHCI_A	0x9105
+#define PCI_DEVICE_ID_AHCI_B	0x9106
 
 #define SALINA_DEVID_A		0x9105104d
 #define SALINA_DEVID_B		0x9106104d

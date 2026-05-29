@@ -520,8 +520,8 @@ static void sceControlHdmiEvent(u8 enable)
 
 void hdmiSystemResume(void)
 {
-	sceSetBackToUnpluggedSequence();
-	sceSetBackToWaitResolutionSequence();
+	// sceSetBackToUnpluggedSequence();
+	// sceSetBackToWaitResolutionSequence();
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
 		i2c_cmd_4_2();
 		// sceSetHdcpSequence1st();

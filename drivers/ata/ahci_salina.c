@@ -18,29 +18,9 @@
 #include "ahci.h"
 #include "ahci_salina_phy.h"
 
-#define SALINA_ICC_POWER_SVC	0x05
-#define SALINA_ICC_POWER_SET	0x00
+#define PCI_DEVICE_ID_SPCIE	0x9107
+
 #define SALINA_ICC_DEV_BD	0x01
-
-static void salina_bd_icc_power_on(struct device *dev)
-{
-	u8 q[ICC_MSG_MAX_SIZE] = {0};
-	u8 r[ICC_MSG_MAX_SIZE] = {0};
-	struct icc_msg *m = (struct icc_msg *)q;
-	int rc;
-
-	m->service_id	= SALINA_ICC_POWER_SVC;
-	m->msg_type	= SALINA_ICC_POWER_SET;
-	m->length	= 0x20;
-	m->data[0]	= SALINA_ICC_DEV_BD;
-	m->data[1]	= 0x01;
-
-	rc = icc_query(q, r);
-	if (rc == -ETIMEDOUT)
-		dev_info(dev, "BD drive already powered on\n");
-	else if (rc)
-		dev_warn(dev, "ICC BD power-on returned %d\n", rc);
-}
 
 struct salina_ahci {
 	struct salina_sata_phy	phy;
@@ -51,7 +31,7 @@ static int salina_glue_map(struct salina_ahci *sa)
 {
 	struct pci_dev *glue;
 
-	glue = pci_get_device(SALINA_VENDOR_ID, SALINA_GLUE_ID, NULL);
+	glue = pci_get_device(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_SPCIE, NULL);
 	if (!glue)
 		return -ENODEV;
 
@@ -100,7 +80,7 @@ static void salina_glue_unmap(struct salina_ahci *sa)
 static int salina_pick_bar(u16 devid, u32 chip_id, unsigned int *abar,
 			   u32 *port_off)
 {
-	bool is_9106 = (devid == SALINA_SATA_ID_B);
+	bool is_9106 = (devid == PCI_DEVICE_ID_AHCI_B);
 
 	if (!is_9106 && chip_id == SALINA_CHIP_SALINA2)
 		return -ENODEV;
@@ -134,6 +114,7 @@ static int salina_ahci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	struct salina_ahci *sa;
 	unsigned int abar, n_ports;
 	u32 chip_id;
+	u8 state;
 	int rc;
 
 	if (!spcie_is_initialized()) {
@@ -187,7 +168,9 @@ static int salina_ahci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	sa->phy.rx_tracelen	= 0xff;
 	sa->phy.tx_tracelen	= 0xff;
 
-	salina_bd_icc_power_on(dev);
+	icc_device_power_get(SALINA_ICC_DEV_BD, &state);
+	if (state != 1)
+		icc_device_power_control(SALINA_ICC_DEV_BD, 1);
 
 	rc = salina_sata_phy_init(&sa->phy);
 	if (rc) {
@@ -333,8 +316,8 @@ static int salina_ahci_resume(struct device *dev)
 static SIMPLE_DEV_PM_OPS(salina_ahci_pm, salina_ahci_suspend, salina_ahci_resume);
 
 static const struct pci_device_id salina_ahci_tbl[] = {
-	{ PCI_DEVICE(SALINA_VENDOR_ID, SALINA_SATA_ID_A) },
-	{ PCI_DEVICE(SALINA_VENDOR_ID, SALINA_SATA_ID_B) },
+	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_AHCI_A) },
+	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_AHCI_B) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, salina_ahci_tbl);

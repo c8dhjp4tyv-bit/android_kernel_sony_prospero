@@ -407,6 +407,42 @@ int icc_thermal_enable_notification(u8 enable)
 }
 EXPORT_SYMBOL(icc_thermal_enable_notification);
 
+int icc_device_power_control(u8 device, u8 state)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+
+	msg->service_id = ICC_SERVICE_ID_DEVICE;
+	msg->msg_type = 0;
+	msg->length = 0x20;
+	msg->data[0] = device;
+	msg->data[1] = state;
+
+	return icc_query(buf, buf);
+}
+EXPORT_SYMBOL(icc_device_power_control);
+
+int icc_device_power_get(u8 device, u8 *state)
+{
+	u8 buf[ICC_MSG_MAX_SIZE] = {};
+	struct icc_msg *msg = (struct icc_msg *)buf;
+	int ret;
+
+	msg->service_id = ICC_SERVICE_ID_DEVICE;
+	msg->msg_type = 1;
+	msg->length = 0x20;
+	msg->data[0] = device;
+
+	ret = icc_query(buf, buf);
+	if (ret)
+		return ret;
+
+	*state = msg->data[2];
+
+	return 0;
+}
+EXPORT_SYMBOL(icc_device_power_get);
+
 int icc_indicator_set_led(const u8 setting[], size_t setting_size)
 {
 	u8 buf[ICC_MSG_MAX_SIZE] = {};

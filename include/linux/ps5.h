@@ -24,18 +24,18 @@ enum icc_service_id {
 	ICC_SERVICE_ID_NVS		= 0x03,
 	ICC_SERVICE_ID_POWER		= 0x04,
 	ICC_SERVICE_ID_DEVICE		= 0x05,
-	ICC_SERVICE_ID_UNKNOWN1		= 0x07,
+	ICC_SERVICE_ID_UNKNOWN_07	= 0x07,
 	ICC_SERVICE_ID_BUTTON		= 0x08,
 	ICC_SERVICE_ID_INDICATOR	= 0x09,
 	ICC_SERVICE_ID_FAN		= 0x0a,
 	ICC_SERVICE_ID_THERMAL		= 0x0b,
 	ICC_SERVICE_ID_HDMI		= 0x10,
 	ICC_SERVICE_ID_USBC		= 0x12,
-	ICC_SERVICE_ID_UNKNOWN3		= 0x13,
+	ICC_SERVICE_ID_UNKNOWN_13	= 0x13,
 	ICC_SERVICE_ID_CRASH_REPORT	= 0x14,
 	ICC_SERVICE_ID_BDDRIVE		= 0x15,
-	ICC_SERVICE_ID_UNKNOWN4		= 0x8c,
-	ICC_SERVICE_ID_UNKNOWN5		= 0x8d,
+	ICC_SERVICE_ID_UNKNOWN_8C	= 0x8c,
+	ICC_SERVICE_ID_UNKNOWN_8D	= 0x8d,
 	ICC_SERVICE_ID_SC_CONFIG	= 0x8e,
 	ICC_SERVICE_ID_FLOYD		= 0x9a,
 };
@@ -73,6 +73,9 @@ void __noreturn icc_power_reboot(void);
 int icc_button_enable_notification(u8 type, u8 enable);
 int icc_button_enable_all_notifications(u8 enable);
 int icc_thermal_enable_notification(u8 enable);
+
+int icc_device_power_control(u8 device, u8 state);
+int icc_device_power_get(u8 device, u8 *state);
 
 int icc_indicator_set_led(const u8 setting[], size_t setting_size);
 int icc_indicator_set_led_white(u8 level);
