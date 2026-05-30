@@ -56,6 +56,7 @@ void sceHdmiSetVideoConfig(const struct drm_display_mode *mode);
 void sceHdmiSetAudioConfig(int channels);
 void sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioMute(int mute);
+void sceHdmiOutputMode(void);
 int getHdmiConfiguration(void);
 bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p);
 

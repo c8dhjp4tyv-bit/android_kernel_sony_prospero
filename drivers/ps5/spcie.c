@@ -7,6 +7,7 @@
 #include <linux/ps5.h>
 #include <linux/dmi.h>
 #include <linux/delay.h>
+#include <linux/kfifo.h>
 #include "autoservo_param.h"
 
 #define PCI_DEVICE_ID_SPCIE	0x9107
@@ -81,6 +82,16 @@ struct spcie_dev {
 	void __iomem *bar2;
 	void __iomem *pervasive0;
 };
+
+struct icc_notification {
+	u8 service_id;
+	u8 notification[ICC_MSG_MAX_SIZE];
+};
+
+#define ICC_NOTIFICATION_FIFO_SIZE 32
+static DEFINE_KFIFO(icc_notification_fifo, struct icc_notification, ICC_NOTIFICATION_FIFO_SIZE);
+static DEFINE_SPINLOCK(icc_notification_lock);
+static struct work_struct icc_notification_work;
 
 static struct spcie_dev *sdev;
 static struct spcie_icc_dev *icc_dev;
@@ -165,14 +176,10 @@ int icc_query(u8 *query, u8 *reply)
 
 	icc_send(query);
 
-	ret = wait_event_interruptible_timeout(icc_dev->wq, icc_dev->reply_ready,
+	ret = wait_event_timeout(icc_dev->wq, icc_dev->reply_ready,
 		msecs_to_jiffies(ICC_TIMEOUT_MSECS));
 	if (ret == 0) {
 		dev_err(&icc_dev->pdev->dev, "timeout\n");
-		mutex_unlock(&icc_dev->lock);
-		return -ETIMEDOUT;
-	} else if (ret < 0) {
-		dev_err(&icc_dev->pdev->dev, "interrupted\n");
 		mutex_unlock(&icc_dev->lock);
 		return -ETIMEDOUT;
 	}
@@ -641,18 +648,38 @@ static void button_notification_handler(struct icc_msg *msg)
 	}
 }
 
-static int icc_notification_handler(u8 service_id, u8 *buf)
+static void icc_notification_work_func(struct work_struct *work)
 {
-	struct icc_msg *msg = (struct icc_msg *)buf;
+	struct icc_msg *msg;
+	struct icc_notification entry;
 
-	if (service_id == ICC_SERVICE_ID_HDMI) {
-		hdmi_notification_handler(msg);
-	} else if (service_id == ICC_SERVICE_ID_BUTTON) {
-		button_notification_handler(msg);
+	while (kfifo_out_spinlocked(&icc_notification_fifo, &entry, 1, &icc_notification_lock)) {
+		msg = (struct icc_msg *)entry.notification;
+		if (entry.service_id == ICC_SERVICE_ID_HDMI) {
+			hdmi_notification_handler(msg);
+		} else if (entry.service_id == ICC_SERVICE_ID_BUTTON) {
+			button_notification_handler(msg);
+		} else {
+			pr_info("service id: %x\n", entry.service_id);
+			print_hex_dump(KERN_INFO, "event: ", DUMP_PREFIX_OFFSET, 16, 1,
+				msg->data, msg->length - sizeof(*msg), true);
+		}
+
+	}
+}
+
+static int icc_notification_handler(u8 service_id, u8 *notification)
+{
+	struct icc_msg *msg = (struct icc_msg *)notification;
+	struct icc_notification entry;
+
+	entry.service_id = service_id;
+	memcpy(entry.notification, msg, msg->length);
+
+	if (kfifo_in_spinlocked(&icc_notification_fifo, &entry, 1, &icc_notification_lock)) {
+		schedule_work(&icc_notification_work);
 	} else {
-		pr_info("service id: %x\n", service_id);
-		print_hex_dump(KERN_INFO, "event: ", DUMP_PREFIX_OFFSET, 16, 1,
-			msg->data, msg->length - sizeof(*msg), true);
+		pr_warn_ratelimited("icc notification buffer full\n");
 	}
 
 	return 0;
@@ -695,7 +722,7 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 				writel(ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_DOORBELL);
 
 				icc_dev->reply_ready = true;
-				wake_up_interruptible(&icc_dev->wq);
+				wake_up(&icc_dev->wq);
 			} else {
 				dev_err(&icc_dev->pdev->dev, "unknown query\n");
 			}
@@ -764,6 +791,8 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	icc_dev->sdev = sdev;
 
 	sdev->icc_dev = icc_dev;
+
+	INIT_WORK(&icc_notification_work, icc_notification_work_func);
 
 	mutex_init(&icc_dev->lock);
 	init_waitqueue_head(&icc_dev->wq);

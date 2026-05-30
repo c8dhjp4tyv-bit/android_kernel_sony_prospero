@@ -1147,6 +1147,16 @@ void sceHdmiSetAudioMute(int mute)
 }
 EXPORT_SYMBOL(sceHdmiSetAudioMute);
 
+void sceHdmiOutputMode(void)
+{
+	i2c_init(4);
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		i2c_write(0x7005, 0x80);
+	}
+	i2c_exec();
+}
+EXPORT_SYMBOL(sceHdmiOutputMode);
+
 int getHdmiConfiguration(void)
 {
 	u8 buf[ICC_MSG_MAX_SIZE] = {};
@@ -1221,6 +1231,7 @@ void hdmi_notification_handler(struct icc_msg *msg)
 			fix_edid(&msg->data[4]);
 			real_edid = drm_edid_alloc(&msg->data[4], *(u16 *)&msg->data[2]);
 			pr_info("got real edid\n");
+			sceHdmiOutputMode();
 		}
 }
 EXPORT_SYMBOL(hdmi_notification_handler);
