@@ -10156,6 +10156,10 @@ static u32 gfx_v10_0_get_cu_active_bitmap_per_sh(struct amdgpu_device *adev)
  *   amdgpu.ps5_cu_unlock=1   (probe)
  */
 static int ps5_cu_unlock = 0;
+module_param(ps5_cu_unlock, int, 0444);
+MODULE_PARM_DESC(ps5_cu_unlock,
+	"PS5 harvested-CU unlock (0=off (default), 1=probe, 2=SE0/SH0, 3=all, 4=probe-all)");
+
 static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 				 struct amdgpu_cu_info *cu_info)
 {
@@ -10172,6 +10176,7 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 	/* PS5: unlock harvested CUs. CC alone updates enumeration but SPI
 	 * still dispatches only to enabled WGPs; both writes are required
 	 * (verified empirically on BC-250). */
+	if (ps5_cu_unlock > 0) {
 		int ps5_se, ps5_sh;
 		for (ps5_se = 0; ps5_se < adev->gfx.config.max_shader_engines; ps5_se++) {
 			for (ps5_sh = 0; ps5_sh < adev->gfx.config.max_sh_per_se; ps5_sh++) {
@@ -10194,6 +10199,7 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 			}
 		}
 		gfx_v10_0_select_se_sh(adev, 0xffffffff, 0xffffffff, 0xffffffff, 0);
+	}
 	for (i = 0; i < adev->gfx.config.max_shader_engines; i++) {
 		for (j = 0; j < adev->gfx.config.max_sh_per_se; j++) {
 			bitmap = i * adev->gfx.config.max_sh_per_se + j;
