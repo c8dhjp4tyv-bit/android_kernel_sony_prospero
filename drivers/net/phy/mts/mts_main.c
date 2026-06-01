@@ -472,26 +472,32 @@ static void gbe_link_poll_work(struct work_struct *work)
 {
 	struct gbe_priv *p = container_of(to_delayed_work(work),
 					  struct gbe_priv, link_poll);
+	unsigned long delay = HZ;
 
 	gbe_link_change(p);
 
 	/*
 	 * on a cold boot the chip sometimes just never fires its first irq and
-	 * napi sits there doing nothing. if the irq count hasnt moved since last tick,
-	 * we kick it by hand and re-arm the mask.
+	 * napi sits there doing nothing. if the irq count hasnt moved since last
+	 * tick the msi is dead -- kick napi by hand and re-arm the mask. msi is the
+	 * only irq source (no intx pin), so while it stays dead we keep polling fast
+	 * (GBE_POLL_FALLBACK_MS) instead of once a second, or interactive rx lags by
+	 * up to a second. as soon as real irqs start arriving we drop back to HZ.
 	 */
 	if (netif_running(p->netdev) && p->cnt_irq == p->irq_watchdog) {
 		napi_schedule(&p->napi);
 		gbe_wr(p, GBE_REG_IER, GBE_IER_MASK);
+		delay = max_t(unsigned long, 1, msecs_to_jiffies(GBE_POLL_FALLBACK_MS));
 	}
 	p->irq_watchdog = p->cnt_irq;
 
-	if (++p->poll_tick >= 10) {
+	/* dump stats roughly every 10s regardless of the current poll cadence */
+	if (++p->poll_tick >= 10 * HZ / delay) {
 		gbe_dump_stats(p);
 		p->poll_tick = 0;
 	}
 
-	schedule_delayed_work(&p->link_poll, HZ);
+	schedule_delayed_work(&p->link_poll, delay);
 }
 
 /*
@@ -539,11 +545,18 @@ static int gbe_poll(struct napi_struct *napi, int budget)
 	rx_done = gbe_rx_poll(p, budget);
 
 	if (rx_done < budget) {
+		u32 isr;
+
 		napi_complete_done(napi, rx_done);
 		gbe_wr(p, GBE_REG_IER, GBE_IER_MASK);
 		/* chip wont send a fresh msi for stuff that landed while ier was
-		   off, so re-check isr and re-kick or interrupts just freeze */
-		if (gbe_rd(p, GBE_REG_ISR) & GBE_IER_MASK) {
+		   off, so re-check isr and re-kick or interrupts just freeze.
+		   ACK the causes (W1C) first: otherwise a latched/undelivered
+		   cause (the msi-silent cold-boot case) keeps this condition
+		   permanently true and spins napi at ~30k polls/s, pinning a cpu. */
+		isr = gbe_rd(p, GBE_REG_ISR) & GBE_IER_MASK;
+		if (isr) {
+			gbe_wr(p, GBE_REG_ISR, isr);
 			if (napi_schedule_prep(&p->napi)) {
 				gbe_wr(p, GBE_REG_IER, 0);
 				__napi_schedule(&p->napi);

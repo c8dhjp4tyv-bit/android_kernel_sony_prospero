@@ -69,6 +69,11 @@ struct sk_buff;
 
 #define GBE_COAL_VAL		0x10001388
 
+/* this chip has no intx pin and its msi sometimes never fires (cold boot). when
+ * we detect that, the link_poll work becomes the only way to service the rings,
+ * so it polls this often (ms) instead of once a second to stay responsive. */
+#define GBE_POLL_FALLBACK_MS	10
+
 /* excludes bit2 (LINK) - polling link state avoids IRQ storm from autoneg pulses */
 #define GBE_IER_MASK		0x5014fa
 
