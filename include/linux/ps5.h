@@ -90,4 +90,6 @@ void hdmi_notification_handler(struct icc_msg *msg);
 void mp1_set_pm1_addr(u64 addr);
 int mp1_set_sleep_entry(void);
 
+u64 svm_execute_guest(void *guest_func, u64 a0, u64 a1, u64 a2, u64 a3);
+
 #endif /* _LINUX_PS5_H */
