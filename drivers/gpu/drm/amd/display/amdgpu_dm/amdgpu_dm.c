@@ -10962,6 +10962,8 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 		    (old_crtc_state->active &&
 		    (!new_crtc_state->active ||
 		     drm_atomic_crtc_needs_modeset(new_crtc_state)))) {
+				sceHdmiSetAudioMute(1);
+				sceHdmiDeviceSetVideoMute(1);
 		}
 	}
 #endif
