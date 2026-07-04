@@ -829,9 +829,6 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	icc_button_enable_all_notifications(1);
 	icc_thermal_enable_notification(1);
 
-	/* Update autoservo param */
-	icc_fan_update_autoservo_param();
-
 	/* Set LED to white dim */
 	icc_indicator_set_led_white(0);
 
