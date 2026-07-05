@@ -10,7 +10,7 @@
 #include "ps5-fan.h"
 #include "autoservo_param.h"
 
-#define PS5_FAN_BOOT_TARGET_TEMP	75
+#define PS5_FAN_BOOT_TARGET_TEMP	80
 
 #define GDDR6_SAMSUNG		0x01
 #define GDDR6_HYNIX		0x06
