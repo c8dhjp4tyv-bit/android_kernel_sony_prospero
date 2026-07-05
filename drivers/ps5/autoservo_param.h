@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
 #ifndef _AUTOSERVO_PARAM_H
 #define _AUTOSERVO_PARAM_H
 
