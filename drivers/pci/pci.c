@@ -138,6 +138,8 @@ enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_SAFE;
 enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_PERFORMANCE;
 #elif defined CONFIG_PCIE_BUS_PEER2PEER
 enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_PEER2PEER;
+#elif defined CONFIG_X86_PS5
+enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_PERFORMANCE;
 #else
 enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_DEFAULT;
 #endif
