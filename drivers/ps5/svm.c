@@ -102,8 +102,8 @@ static void svm_init_vmcb(struct vmcb *vmcb, void *guest_func, void *guest_stack
 	save->rax = (u64)guest_func;
 	save->rsp = (u64)guest_stack + PAGE_SIZE;
 
-	rdmsrl(MSR_EFER, save->efer);
-	rdmsrl(MSR_IA32_CR_PAT, save->g_pat);
+	rdmsrq(MSR_EFER, save->efer);
+	rdmsrq(MSR_IA32_CR_PAT, save->g_pat);
 
 	__set_bit(INTERCEPT_VMRUN, (unsigned long *)ctrl->intercepts);
 	__set_bit(INTERCEPT_VMMCALL, (unsigned long *)ctrl->intercepts);
@@ -136,11 +136,11 @@ u64 svm_execute_guest(void *guest_func, u64 a0, u64 a1, u64 a2, u64 a3)
 
 	spin_lock_irqsave(&svm_execute_lock, flags);
 
-	rdmsrl(MSR_EFER, efer);
-	wrmsrl(MSR_EFER, efer | EFER_SVME);
+	rdmsrq(MSR_EFER, efer);
+	wrmsrq(MSR_EFER, efer | EFER_SVME);
 
-	rdmsrl(MSR_VM_HSAVE_PA, hsave_pa);
-	wrmsrl(MSR_VM_HSAVE_PA, virt_to_phys(hsave_area));
+	rdmsrq(MSR_VM_HSAVE_PA, hsave_pa);
+	wrmsrq(MSR_VM_HSAVE_PA, virt_to_phys(hsave_area));
 
 	svm_init_vmcb(vmcb, guest_func, guest_stack);
 
@@ -153,8 +153,8 @@ u64 svm_execute_guest(void *guest_func, u64 a0, u64 a1, u64 a2, u64 a3)
 		pr_warn("svm: unexpected exit code 0x%llx\n", exit_code);
 	}
 
-	wrmsrl(MSR_VM_HSAVE_PA, hsave_pa);
-	wrmsrl(MSR_EFER, efer);
+	wrmsrq(MSR_VM_HSAVE_PA, hsave_pa);
+	wrmsrq(MSR_EFER, efer);
 
 	spin_unlock_irqrestore(&svm_execute_lock, flags);
 
