@@ -25,6 +25,7 @@ struct sk_buff;
 #define GBE_REG_MODE		0x10
 #define GBE_REG_MAC_HI		0x14
 #define GBE_REG_MAC_LO		0x18
+#define GBE_REG_MC_HASH		0x1c
 #define GBE_REG_RXBUF		0x30
 #define GBE_REG_TX_DMA_CTRL	0x34
 #define GBE_REG_RX_DMA_CTRL	0x38
@@ -33,7 +34,7 @@ struct sk_buff;
 #define GBE_REG_TX_RING_BASE	0x44
 #define GBE_REG_RX_RING_BASE	0x48
 #define GBE_REG_ISR		0x50
-#define GBE_REG_IER		0x54
+#define GBE_REG_IMR		0x54
 #define GBE_REG_SERDES		0x74
 #define GBE_REG_RX_PCODE	0x78
 #define GBE_REG_TXKICK		0x9c
@@ -43,6 +44,8 @@ struct sk_buff;
 #define GBE_REG_FILT_DATA	0x1c8
 #define GBE_REG_RX_EN		0x1d4
 #define GBE_REG_COAL		0x204
+#define GBE_REG_MIB_RX_DROP	0x110
+#define GBE_REG_MIB_RX_CRC	0x114
 
 #define GBE_PCS_BASE		0x4000
 
@@ -54,10 +57,14 @@ struct sk_buff;
 #define GBE_ISR_LINK		BIT(2)
 #define GBE_ISR_TX_DONE		BIT(7)
 #define GBE_ISR_RX_DONE		BIT(6)
+#define GBE_ISR_RX_EMPTY	(BIT(1) | BIT(5))
+#define GBE_ISR_TIMER		BIT(18)
+#define GBE_ISR_WORK		(GBE_ISR_RX_DONE | GBE_ISR_RX_EMPTY | GBE_ISR_TX_DONE)
 #define GBE_ISR_ERRORS		0x7be600
 #define GBE_ISR_LSO_RECOVER	0x500000
 
 #define GBE_ST_LSO_RECOVER	0
+#define GBE_ST_RX_RESTART	1
 
 #define GBE_ERR_LSO_FIFO	0x200000
 #define GBE_ERR_LSO_PROTO	0x80000
@@ -67,15 +74,20 @@ struct sk_buff;
 #define GBE_ERR_UDP_CKSUM	0x2000
 #define GBE_ERR_RX_PCODE	0x400
 
-#define GBE_COAL_VAL		0x10001388
+#define GBE_IMR_NORMAL		0x1418
+#define GBE_IMR_ALL		0x7fffff
+#define GBE_IMR_TIMER		(GBE_IMR_ALL & ~GBE_ISR_TIMER)
 
-/* this chip has no intx pin and its msi sometimes never fires (cold boot). when
- * we detect that, the link_poll work becomes the only way to service the rings,
- * so it polls this often (ms) instead of once a second to stay responsive. */
-#define GBE_POLL_FALLBACK_MS	10
+#define GBE_COAL_EN		BIT(28)
+#define GBE_COAL_TICK		0x1388
 
-/* excludes bit2 (LINK) - polling link state avoids IRQ storm from autoneg pulses */
-#define GBE_IER_MASK		0x5014fa
+#define GBE_MODE_PROMISC	BIT(4)
+
+#define GBE_MC_HASH_CLEAR	BIT(31)
+#define GBE_MC_HASH_CLEARED	BIT(17)
+#define GBE_MC_HASH_BUSY	BIT(14)
+#define GBE_MC_HASH_SET		0x7000
+#define GBE_MC_HASH_BITS	256
 
 #define GBE_DMA_STOP		BIT(1)
 #define GBE_DMA_KICK		BIT(2)
@@ -101,10 +113,12 @@ struct gbe_desc {
 
 #define GBE_RING_SIZE		256
 #define GBE_DESC_RING_BYTES	(GBE_RING_SIZE * sizeof(struct gbe_desc))
+#define GBE_RX_RING_SIZE	1024
+#define GBE_RX_RING_BYTES	(GBE_RX_RING_SIZE * sizeof(struct gbe_desc))
 #define GBE_RX_BUF_LEN		1536
 
 #define GBE_TX_SCRATCH_SIZE	0xa0000
-#define GBE_RX_POOL_SIZE	(GBE_RING_SIZE * GBE_DESC_RX_LEN)
+#define GBE_RX_POOL_SIZE	(GBE_RX_RING_SIZE * GBE_DESC_RX_LEN)
 
 struct gbe_priv {
 	struct net_device	*netdev;
@@ -122,6 +136,7 @@ struct gbe_priv {
 	unsigned int		tx_scratch_off;
 	unsigned int		tx_head;
 	unsigned int		tx_tail;
+	bool			coal_on;
 
 	/* rx just has the chip dma straight into a slotted pool */
 	struct gbe_desc		*rx_ring;
@@ -157,7 +172,6 @@ struct gbe_priv {
 	u32			cnt_link_up;
 	u32			cnt_link_down;
 	unsigned int		poll_tick;
-	/* used by link_poll_work to detect frozen IRQ delivery on cold boot */
 	u32			irq_watchdog;
 };
 
