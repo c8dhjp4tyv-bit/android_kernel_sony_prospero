@@ -90,6 +90,20 @@ static const struct amdgpu_hwip_reg_entry vcn_reg_list_2_0[] = {
 	SOC15_REG_ENTRY_STR(VCN, 0, mmUVD_DPG_PAUSE)
 };
 
+static void vcn_v2_0_ps5_reset(struct amdgpu_device *adev)
+{
+	WREG32_SOC15(UVD, 0, mmUVD_SOFT_RESET, 0x3ffff);
+	udelay(20);
+	WREG32_SOC15(UVD, 0, mmUVD_SOFT_RESET2, 1);
+	udelay(10);
+	WREG32_SOC15(UVD, 0, mmUVD_SOFT_RESET2, 0);
+	WREG32_SOC15(UVD, 0, mmUVD_SOFT_RESET,
+		UVD_SOFT_RESET__VCPU_SOFT_RESET_MASK);
+	udelay(20);
+	WREG32_SOC15(UVD, 0, mmUVD_SCRATCH2, 0);
+	WREG32_SOC15(UVD, 0, mmUVD_STATUS, 0);
+}
+
 static void vcn_v2_0_set_dec_ring_funcs(struct amdgpu_device *adev);
 static void vcn_v2_0_set_enc_ring_funcs(struct amdgpu_device *adev);
 static void vcn_v2_0_set_irq_funcs(struct amdgpu_device *adev);
@@ -290,6 +304,10 @@ static int vcn_v2_0_hw_init(struct amdgpu_ip_block *ip_block)
 
 	if (amdgpu_sriov_vf(adev))
 		vcn_v2_0_start_sriov(adev);
+
+		r = vcn_v2_0_set_pg_state(adev->vcn.inst, AMD_PG_STATE_UNGATE);
+		if (r)
+			return r;
 
 	r = amdgpu_ring_test_helper(ring);
 	if (r)
@@ -1100,6 +1118,11 @@ static int vcn_v2_0_start(struct amdgpu_vcn_inst *vinst)
 				break;
 			mdelay(10);
 		}
+			WREG32_P(SOC15_REG_OFFSET(UVD, 0, mmUVD_SOFT_RESET),
+				UVD_SOFT_RESET__VCPU_SOFT_RESET_MASK,
+				~UVD_SOFT_RESET__VCPU_SOFT_RESET_MASK);
+			dev_err(adev->dev, "VCN firmware did not become ready\n");
+			return -ETIMEDOUT;
 		r = 0;
 		if (status & 2)
 			break;
@@ -1276,6 +1299,15 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
 	/* clear status */
 	WREG32_SOC15(VCN, 0, mmUVD_STATUS, 0);
 
+	goto clock_gating;
+
+ps5_reset:
+	dev_warn(adev->dev, "VCN did not become idle, resetting\n");
+	WREG32_P(SOC15_REG_OFFSET(UVD, 0, mmUVD_VCPU_CNTL), 0,
+		~UVD_VCPU_CNTL__CLK_EN_MASK);
+	vcn_v2_0_ps5_reset(adev);
+
+clock_gating:
 	vcn_v2_0_enable_clock_gating(vinst);
 	vcn_v2_0_enable_static_power_gating(vinst);
 
