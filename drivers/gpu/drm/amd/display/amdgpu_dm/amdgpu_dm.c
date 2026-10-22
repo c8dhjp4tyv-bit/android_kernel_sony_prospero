@@ -2125,6 +2125,11 @@ static int amdgpu_dm_init(struct amdgpu_device *adev)
 	if (amdgpu_dc_debug_mask & DC_SKIP_DETECTION_LT)
 		adev->dm.dc->debug.skip_detection_link_training = true;
 
+#ifdef CONFIG_X86_PS5
+	/* Link training only works during modeset. */
+	adev->dm.dc->debug.skip_detection_link_training = true;
+#endif
+
 	adev->dm.dc->debug.visual_confirm = amdgpu_dc_visual_confirm;
 
 	/* TODO: Remove after DP2 receiver gets proper support of Cable ID feature */
@@ -3050,6 +3055,9 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 	r = amdgpu_dm_init(adev);
 	if (r)
 		goto err_release_i2c;
+	INIT_DELAYED_WORK(&adev->dm.ps5_hdmi_resetup_work, dm_ps5_hdmi_resetup_work_func);
+	adev->dm.ps5_hdmi_resetup_until = jiffies;
+	hdmi_set_hotplug_handler(dm_ps5_hotplug_handler, &adev->dm);
 	amdgpu_dm_hpd_init(adev);
 
 	r = dm_oem_i2c_hw_init(adev);
@@ -3076,6 +3084,10 @@ static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
 
+#ifdef CONFIG_X86_PS5
+	hdmi_set_hotplug_handler(NULL, NULL);
+	cancel_delayed_work_sync(&adev->dm.ps5_hdmi_resetup_work);
+#endif
 	if (adev->dm.i2c_devres_group)
 		devres_release_group(adev->dev, adev->dm.i2c_devres_group);
 
@@ -4152,6 +4164,25 @@ static void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnector)
 #ifdef CONFIG_X86_PS5
 #endif
 #ifdef CONFIG_X86_PS5
+
+void dm_ps5_hotplug_work_func(struct work_struct *work)
+{
+	struct drm_device *dev = adev_to_drm(dm->adev);
+	struct drm_connector_list_iter iter;
+	struct drm_connector *connector;
+	dm->ps5_hdmi_resetup_until = jiffies + msecs_to_jiffies(PS5_HDMI_RESETUP_WINDOW_MS);
+
+	drm_connector_list_iter_begin(dev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+	}
+	drm_connector_list_iter_end(&iter);
+
+}
+
+void dm_ps5_hotplug_handler(void *data)
+{
+	struct amdgpu_display_manager *dm = data;
+}
 #endif
 static void handle_hpd_irq(void *param)
 {
@@ -7648,6 +7679,8 @@ static void amdgpu_dm_connector_destroy(struct drm_connector *connector)
 	struct amdgpu_device *adev = drm_to_adev(connector->dev);
 	struct amdgpu_display_manager *dm = &adev->dm;
 
+#ifdef CONFIG_X86_PS5
+#endif
 	/*
 	 * Call only if mst_mgr was initialized before since it's not done
 	 * for all connector types.
@@ -10919,7 +10952,28 @@ static int amdgpu_dm_atomic_setup_commit(struct drm_atomic_state *state)
 }
 
 #ifdef CONFIG_X86_PS5
+
+static int dm_ps5_hdmi_enable(struct dc_stream_state *stream,
+			      const struct drm_connector_state *state, bool source_vrr,
+			      unsigned int generation,
+			      struct ps5_hdmi_setup_result *result)
+{
+	for (i = 0; i < stream->audio_info.mode_count; i++) {
+		if (stream->audio_info.modes[i].channel_count > channels)
+			channels = stream->audio_info.modes[i].channel_count;
+	}
+
+	/* Fallback to stereo if EDID has no audio modes */
+	if (channels == 0)
+		channels = 2;
+
+	sceHdmiSetAudioConfig(channels);
+	sceHdmiSetAudioMute(0);
+	return 0;
+}
 #endif
+
+
 /**
  * amdgpu_dm_atomic_commit_tail() - AMDgpu DM's commit tail implementation.
  * @state: The atomic state to commit
@@ -13113,7 +13167,30 @@ fail:
 }
 
 #ifdef CONFIG_X86_PS5
+void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
+{
+	struct amdgpu_display_manager *dm =
+		container_of(to_delayed_work(work), struct amdgpu_display_manager,
+			     ps5_hdmi_resetup_work);
+	struct drm_device *dev = adev_to_drm(dm->adev);
+	struct drm_connector_list_iter iter;
+	struct drm_connector *connector;
+	struct amdgpu_crtc *acrtc;
+
+	drm_modeset_lock_all(dev);
+	dm->ps5_hdmi_resetup = true;
+
+	drm_connector_list_iter_begin(dev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+	}
+	drm_connector_list_iter_end(&iter);
+
+	dm->ps5_hdmi_resetup = false;
+	drm_modeset_unlock_all(dev);
+}
 #endif
+
+
 static bool dm_edid_parser_send_cea(struct amdgpu_display_manager *dm,
 		unsigned int offset,
 		unsigned int total_length,
