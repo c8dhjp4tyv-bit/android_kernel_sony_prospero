@@ -6658,6 +6658,23 @@ static bool adjust_colour_depth_from_display_info(
 }
 
 #ifdef CONFIG_X86_PS5
+
+static void dm_ps5_set_hdr_timing(struct dc_crtc_timing *timing,
+				  const struct drm_display_mode *mode,
+				  const struct drm_connector_state *state)
+{
+	const struct drm_display_info *info = &state->connector->display_info;
+	struct hdmi_drm_infoframe frame;
+	u8 vic = drm_match_cea_mode(mode);
+
+	if (drm_hdmi_infoframe_set_hdr_metadata(&frame, state) ||
+	    frame.eotf != HDMI_EOTF_SMPTE_ST2084)
+		return;
+
+	/* 12 bpc YCbCr422 uses the same TMDS clock as 8 bpc RGB. */
+	timing->pixel_encoding = PIXEL_ENCODING_YCBCR422;
+	timing->display_color_depth = COLOR_DEPTH_121212;
+}
 #endif
 static void fill_stream_properties_from_drm_display_mode(
 	struct dc_stream_state *stream,
@@ -6775,6 +6792,7 @@ static void fill_stream_properties_from_drm_display_mode(
 	}
 
 #ifdef CONFIG_X86_PS5
+	dm_ps5_set_hdr_timing(timing_out, mode_in, connector_state);
 #endif
 	stream->output_color_space = get_output_color_space(timing_out, connector_state);
 	stream->content_type = get_output_content_type(connector_state);
@@ -8204,7 +8222,23 @@ static int fill_hdr_info_packet(const struct drm_connector_state *state,
 }
 
 #ifdef CONFIG_X86_PS5
+void dm_ps5_set_hdr_config(const struct drm_connector_state *state)
+{
+	struct hdmi_drm_infoframe frame;
+	bool bt2020;
+
+	bt2020 = state->colorspace == DRM_MODE_COLORIMETRY_BT2020_RGB ||
+		 state->colorspace == DRM_MODE_COLORIMETRY_BT2020_YCC;
+
+	if (state->hdr_output_metadata &&
+	    !drm_hdmi_infoframe_set_hdr_metadata(&frame, state))
+		sceHdmiSetHdrConfig(&frame, bt2020);
+	else
+		sceHdmiSetHdrConfig(NULL, bt2020);
+}
 #endif
+
+
 static int
 amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
 				 struct drm_atomic_state *state)
@@ -11036,6 +11070,13 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 		if (new_crtc_state->active &&
 		    (!old_crtc_state->active ||
 		     drm_atomic_crtc_needs_modeset(new_crtc_state))) {
+			connector = amdgpu_dm_find_first_crtc_matching_connector(state, crtc);
+
+			/* HDMI setup clears HDR, set it again. */
+			connector = amdgpu_dm_find_first_crtc_matching_connector(state, crtc);
+			if (connector) {
+				dm_ps5_set_hdr_config(new_con_state);
+			}
 		}
 	}
 #endif
@@ -11113,6 +11154,7 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 			fill_hdr_info_packet(new_con_state, &hdr_packet);
 			stream_update.hdr_static_metadata = &hdr_packet;
 #ifdef CONFIG_X86_PS5
+			dm_ps5_set_hdr_config(new_con_state);
 #endif
 		}
 
