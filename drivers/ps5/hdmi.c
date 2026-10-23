@@ -2,6 +2,7 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/hdmi.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/ps5.h>
@@ -108,6 +109,8 @@ static u8 tmds_polarity;
 static u8 tmds_ch_swap;
 static u8 dp_polarity;
 static u8 dp_ch_swap;
+static bool hdr_enabled;
+static bool bt2020_enabled;
 
 static void i2c_init(u8 code)
 {
@@ -760,7 +763,8 @@ static void mask_7203(void)
 	i2c_exec();
 }
 
-static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode)
+static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
+					  unsigned int bpc, bool yuv422)
 {
 	u8 vic = drm_match_cea_mode(mode);
 	int hz = drm_mode_vrefresh(mode);
@@ -794,10 +798,16 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode)
 	i2c_write(0x70c0, 0xdc);
 	i2c_write(0x621b, 0x00);
 	i2c_write(0x629a, 0x00);
-	i2c_write_data(0x70c4, (u8[]){0x08, 0x08}, 2);
+	/* Set color format */
+	if (yuv422) {
+		i2c_write_data(0x70c4, (u8[]){0x04, 0x04}, 2);
+	} else {
+		i2c_write_data(0x70c4, (u8[]){0x08, 0x08}, 2);
+	}
 	i2c_write(0x70c2, 0x00);
 	i2c_write(0x70fe, 0x02);
-	i2c_write(0x70c3, 0x00);
+	/* Set color depth */
+	i2c_write(0x70c3, yuv422 && bpc == 12 ? 0x02 : 0x00);
 	i2c_write(0x7018, (tmds_polarity == 1) << 1);
 	if (tmds_ch_swap == 1) {
 		i2c_end_block();
@@ -874,15 +884,52 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 	i2c_exec();
 }
 
-static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode)
+static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode,
+				     unsigned int bpc, bool yuv422)
 {
 	configParamFlava3Pre();
 	configLinkTrainingFlava3();
-	setHdmiBasicVideoConfigFlava3(mode);
+	setHdmiBasicVideoConfigFlava3(mode, bpc, yuv422);
 	initHdmiPhyForFlava3_1st();
 	initHdmiPhyForFlava3_2nd();
 	mask_7203();
 	setVideoAdditionalConfigFlava3(mode);
+}
+
+static void setHdrConfigFlava3(const struct hdmi_drm_infoframe *frame, bool bt2020)
+{
+	struct hdmi_drm_infoframe sdr;
+	u8 data[HDMI_INFOFRAME_SIZE(DRM)];
+	bool hdr = frame != NULL;
+
+	/* Sinks keep the last InfoFrame, send EOTF 0 when leaving HDR. */
+	if (!frame && hdr_enabled) {
+		hdmi_drm_infoframe_init(&sdr);
+		frame = &sdr;
+	}
+	if (!frame && bt2020 == bt2020_enabled)
+		return;
+	if (frame && hdmi_drm_infoframe_pack_only(frame, data, sizeof(data)) != sizeof(data))
+		return;
+
+	i2c_init(1);
+	if (frame) {
+		/* Send DRM InfoFrame */
+		i2c_write_data(0x7e40, data, sizeof(data));
+		i2c_mask(0x7203, 0x01, 0x01);
+		i2c_write(0x7204, 0x01);
+		i2c_waitclear(0x7204, 0x01);
+	}
+	if (bt2020 || bt2020_enabled) {
+		/* Set colorimetry */
+		i2c_mask(0x7225, bt2020 ? 0xc0 : 0x00, 0xc0);
+		i2c_mask(0x7226, bt2020 ? 0x60 : 0x00, 0x70);
+		i2c_write(0x7204, 0x40);
+		i2c_waitclear(0x7204, 0x40);
+	}
+	i2c_exec();
+	hdr_enabled = hdr;
+	bt2020_enabled = bt2020;
 }
 
 static void setHdmiAudioConfigBasic(int channels)
@@ -1107,15 +1154,23 @@ void sceHdmiInitVideoConfig(void)
 }
 EXPORT_SYMBOL(sceHdmiInitVideoConfig);
 
-void sceHdmiSetVideoConfig(const struct drm_display_mode *mode)
+void sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422)
 {
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		setHdmiVideoConfigFlava3(mode);
+		setHdmiVideoConfigFlava3(mode, bpc, yuv422);
 	} else {
 		setHdmiVideoConfigVerde(mode);
 	}
 }
 EXPORT_SYMBOL(sceHdmiSetVideoConfig);
+
+void sceHdmiSetHdrConfig(const struct hdmi_drm_infoframe *frame, bool bt2020)
+{
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
+		setHdrConfigFlava3(frame, bt2020);
+	}
+}
+EXPORT_SYMBOL(sceHdmiSetHdrConfig);
 
 void sceHdmiDeviceSetVideoMute(int mute)
 {
@@ -1224,6 +1279,12 @@ bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
 	return false;
 }
 EXPORT_SYMBOL(isHdmiModeValid);
+
+bool isHdmiHdrSupported(void)
+{
+	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3;
+}
+EXPORT_SYMBOL(isHdmiHdrSupported);
 
 const struct drm_edid *real_edid = NULL;
 

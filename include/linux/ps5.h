@@ -6,6 +6,8 @@
 #include <linux/types.h>
 #include <drm/drm_modes.h>
 
+struct hdmi_drm_infoframe;
+
 #define ICC_MSG_MIN_SIZE	0x20
 #define ICC_MSG_MAX_SIZE 	0x7f0
 
@@ -54,7 +56,8 @@ int icc_query(u8 *query, u8 *reply);
 
 void hdmiSystemResume(void);
 void sceHdmiInitVideoConfig(void);
-void sceHdmiSetVideoConfig(const struct drm_display_mode *mode);
+void sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422);
+void sceHdmiSetHdrConfig(const struct hdmi_drm_infoframe *frame, bool bt2020);
 void sceHdmiSetAudioConfig(int channels);
 void sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioMute(int mute);
@@ -62,6 +65,7 @@ void sceHdmiOutputMode(void);
 int getHdmiConfiguration(void);
 u32 getHdmiDpAudioN(u32 default_n);
 bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p);
+bool isHdmiHdrSupported(void);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);
