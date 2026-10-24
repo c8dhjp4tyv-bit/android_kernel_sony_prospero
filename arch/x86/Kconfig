@@ -594,6 +594,7 @@ config X86_PS5
 	depends on X86_64
 	depends on X86_EXTENDED_PLATFORM
 	depends on PCI
+	select CEC_CORE
 	  Select to include support for the Sony PlayStation 5 game console.
 
 config X86_VSMP
