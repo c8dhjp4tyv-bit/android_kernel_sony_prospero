@@ -644,6 +644,16 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	/* Enable IRQs */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
 
+	/* Ack a message the EMC sent before a kexec, it waits for that */
+	disable_irq(vector);
+	if (readw(icc_dev->icc_base + ICC_REG_EMW) &&
+	    !readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS)) {
+		writew(0, icc_dev->icc_base + ICC_REG_EMW);
+		writew(1, icc_dev->icc_base + ICC_REG_EMR);
+		writel(ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_DOORBELL);
+	}
+	enable_irq(vector);
+
 	/* Set DMI info */
 	static char hw_model[32] = {0}, hw_info[32] = {0};
 	if (icc_nvs_read(2, 0x30, 0x20, hw_model) == 0) {

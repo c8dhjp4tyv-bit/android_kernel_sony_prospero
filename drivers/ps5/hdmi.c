@@ -1315,6 +1315,20 @@ void hdmi_set_hotplug_handler(void (*handler)(void *data), void *data)
 }
 EXPORT_SYMBOL(hdmi_set_hotplug_handler);
 
+static DEFINE_MUTEX(cec_lock);
+static void (*cec_handler)(void *data, const struct icc_msg *msg);
+static void *cec_data;
+
+void hdmi_set_cec_handler(void (*handler)(void *data, const struct icc_msg *msg),
+			  void *data)
+{
+	mutex_lock(&cec_lock);
+	cec_handler = handler;
+	cec_data = data;
+	mutex_unlock(&cec_lock);
+}
+EXPORT_SYMBOL(hdmi_set_cec_handler);
+
 void hdmi_notification_handler(struct icc_msg *msg)
 {
 		if (msg->data[1] == 0x02) {
@@ -1328,5 +1342,10 @@ void hdmi_notification_handler(struct icc_msg *msg)
 				hotplug_handler(hotplug_data);
 			mutex_unlock(&hotplug_lock);
 		}
+
+		mutex_lock(&cec_lock);
+		if (cec_handler)
+			cec_handler(cec_data, msg);
+		mutex_unlock(&cec_lock);
 }
 EXPORT_SYMBOL(hdmi_notification_handler);
