@@ -25,7 +25,7 @@ extern void spcie_bar2_180000_write(u32 reg, u32 val);
 extern u32 spcie_pervasive0_4000_read(u32 reg);
 
 #define SALINA_XHCI_BAR_SIZE            0x140000
-#define SALINA_POLL_INTERVAL_MS         20
+#define SALINA_POLL_INTERVAL_MS         1
 
 struct salina_xhci_dev {
 	void __iomem *spcie_bar2;

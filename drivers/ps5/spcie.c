@@ -153,9 +153,18 @@ int icc_query(u8 *query, u8 *reply)
 		return -ETIMEDOUT;
 	}
 
+	if (icc_dev->reply_length < sizeof(*msg)) {
+		mutex_unlock(&icc_dev->lock);
+		return -EPROTO;
+	}
 	memcpy(reply, icc_dev->reply, icc_dev->reply_length);
 
 	msg = (struct icc_msg *)reply;
+	if (msg->length < sizeof(*msg) ||
+	    msg->length > icc_dev->reply_length) {
+		mutex_unlock(&icc_dev->lock);
+		return -EPROTO;
+	}
 	expected = msg->checksum;
 	msg->checksum = 0;
 	checksum = icc_checksum(msg);
@@ -485,6 +494,8 @@ static void icc_notification_work_func(struct work_struct *work)
 		msg = (struct icc_msg *)entry.notification;
 		if (entry.service_id == ICC_SERVICE_ID_HDMI) {
 			hdmi_notification_handler(msg);
+		} else if (entry.service_id == ICC_SERVICE_ID_USBC) {
+			ps5_usbc_notification_handler(msg);
 		} else if (entry.service_id == ICC_SERVICE_ID_BUTTON) {
 			button_notification_handler(msg);
 		} else {
@@ -500,6 +511,9 @@ static int icc_notification_handler(u8 service_id, u8 *notification)
 {
 	struct icc_msg *msg = (struct icc_msg *)notification;
 	struct icc_notification entry;
+
+	if (msg->length < sizeof(*msg) || msg->length > ICC_MSG_MAX_SIZE)
+		return -EPROTO;
 
 	entry.service_id = service_id;
 	memcpy(entry.notification, msg, msg->length);
@@ -644,7 +658,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	/* Enable IRQs */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
 
-	/* Ack a message the EMC sent before a kexec, it waits for that */
+	/* Ack a message the controller sent before a kexec, it waits for that */
 	disable_irq(vector);
 	if (readw(icc_dev->icc_base + ICC_REG_EMW) &&
 	    !readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS)) {
@@ -687,6 +701,10 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 static int spcie_icc_remove(struct spcie_dev *sdev)
 {
+	writel(0, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
+	devm_free_irq(&sdev->pdev->dev,
+		      pci_irq_vector(sdev->pdev, SPCIE_SUBFUNC_ICC), icc_dev);
+	cancel_work_sync(&icc_notification_work);
 	spcie_power_button_remove(sdev->icc_dev);
 	misc_deregister(&icc_misc_device);
 	return 0;
@@ -950,7 +968,9 @@ static void spcie_remove(struct pci_dev *pdev)
 {
 	struct spcie_dev *sdev = pci_get_drvdata(pdev);
 	if (sdev) {
+		WRITE_ONCE(spcie_initialized, false);
 		spcie_icc_remove(sdev);
+		icc_dev = NULL;
 		pci_free_irq_vectors(pdev);
 	}
 }

@@ -807,6 +807,8 @@ static int gbe_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	netdev->ethtool_ops	= &gbe_ethtool_ops;
 	netdev->watchdog_timeo	= 5 * HZ;
 
+	/* Keep RX polling preemptible by latency-sensitive threads. */
+	netdev->threaded = true;
 	netif_napi_add(netdev, &p->napi, gbe_poll);
 	INIT_DELAYED_WORK(&p->link_poll, gbe_link_poll_work);
 

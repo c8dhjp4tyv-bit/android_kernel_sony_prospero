@@ -7,6 +7,7 @@
 #include <linux/mutex.h>
 #include <linux/ps5.h>
 #include <drm/drm_edid.h>
+#include <linux/unaligned.h>
 
 #define HDMI_IC_TYPE_FLAVA3	2
 #define HDMI_IC_TYPE_VERDE	3
@@ -1288,7 +1289,33 @@ bool isHdmiHdrSupported(void)
 }
 EXPORT_SYMBOL(isHdmiHdrSupported);
 
-const struct drm_edid *real_edid = NULL;
+static DEFINE_MUTEX(hdmi_edid_lock);
+static const struct drm_edid *real_edid;
+static struct drm_connector *hdmi_connector;
+
+void ps5_hdmi_set_connector(struct drm_connector *connector)
+{
+	guard(mutex)(&hdmi_edid_lock);
+	hdmi_connector = connector;
+}
+EXPORT_SYMBOL_GPL(ps5_hdmi_set_connector);
+
+void ps5_hdmi_clear_connector(struct drm_connector *connector)
+{
+	guard(mutex)(&hdmi_edid_lock);
+	if (connector == hdmi_connector)
+		hdmi_connector = NULL;
+}
+EXPORT_SYMBOL_GPL(ps5_hdmi_clear_connector);
+
+const struct drm_edid *ps5_hdmi_get_edid(struct drm_connector *connector)
+{
+	guard(mutex)(&hdmi_edid_lock);
+	if (hdmi_connector && connector == hdmi_connector && real_edid)
+		return drm_edid_dup(real_edid);
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(ps5_hdmi_get_edid);
 
 static void fix_edid(u8 *edid)
 {
@@ -1331,21 +1358,37 @@ EXPORT_SYMBOL(hdmi_set_cec_handler);
 
 void hdmi_notification_handler(struct icc_msg *msg)
 {
-		if (msg->data[1] == 0x02) {
-			fix_edid(&msg->data[4]);
-			real_edid = drm_edid_alloc(&msg->data[4], *(u16 *)&msg->data[2]);
-			pr_info("got real edid\n");
-			sceHdmiOutputMode();
+	const struct drm_edid *edid, *old;
+	u16 length;
 
-			mutex_lock(&hotplug_lock);
-			if (hotplug_handler)
-				hotplug_handler(hotplug_data);
-			mutex_unlock(&hotplug_lock);
-		}
+	if (msg->length < sizeof(*msg) + 4 || msg->length > ICC_MSG_MAX_SIZE)
+		return;
+	if (msg->data[1] != 0x02)
+		goto notify_cec;
+	length = get_unaligned_le16(msg->data + 2);
+	if (length < EDID_LENGTH || length > msg->length - sizeof(*msg) - 4)
+		return;
+	fix_edid(msg->data + 4);
+	edid = drm_edid_alloc(msg->data + 4, length);
+	if (!edid)
+		return;
+	scoped_guard(mutex, &hdmi_edid_lock) {
+		old = real_edid;
+		real_edid = edid;
+	}
+	drm_edid_free(old);
+	pr_info("got real HDMI EDID\n");
+	sceHdmiOutputMode();
 
-		mutex_lock(&cec_lock);
-		if (cec_handler)
-			cec_handler(cec_data, msg);
-		mutex_unlock(&cec_lock);
+	mutex_lock(&hotplug_lock);
+	if (hotplug_handler)
+		hotplug_handler(hotplug_data);
+	mutex_unlock(&hotplug_lock);
+
+notify_cec:
+	mutex_lock(&cec_lock);
+	if (cec_handler)
+		cec_handler(cec_data, msg);
+	mutex_unlock(&cec_lock);
 }
 EXPORT_SYMBOL(hdmi_notification_handler);

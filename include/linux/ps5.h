@@ -5,6 +5,10 @@
 
 #include <linux/types.h>
 #include <drm/drm_modes.h>
+#include <linux/notifier.h>
+
+struct drm_connector;
+struct drm_edid;
 
 struct hdmi_drm_infoframe;
 
@@ -71,6 +75,38 @@ int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);
 
 int icc_usbc_set_pdcon_op_mode(u8 PortId, u8 OpMode);
+
+/* Candidate rmux GET_DEV_CONN_STATE byte layout, after the two-byte result.
+ * Field enum meanings are unverified. These bytes never override native HPD.
+ */
+struct ps5_usbc_state {
+	u8 connected;
+	u8 device_type;
+	u8 vconn;
+	u8 power;
+	u8 mux;
+	u8 orientation;
+	u8 dp_alt;
+	u8 pin_assignment;
+	u8 hpd;
+};
+
+bool ps5_usbc_dp_matches_link(unsigned int aux_index, unsigned int hpd_index,
+			      bool bios_usbc);
+bool ps5_usbc_dp_enabled(void);
+bool ps5_usbc_dp_probe_without_hpd(void);
+bool ps5_usbc_dp_receiver_present(const u8 *dpcd, size_t length);
+int ps5_usbc_dp_get_mode(u8 *mode);
+int ps5_usbc_dp_enable(void);
+void ps5_usbc_dp_disable(void);
+int ps5_usbc_dp_get_state(struct ps5_usbc_state *state);
+unsigned int ps5_usbc_dp_lane_count(void);
+int ps5_usbc_register_notifier(struct notifier_block *nb);
+void ps5_usbc_unregister_notifier(struct notifier_block *nb);
+void ps5_usbc_notification_handler(struct icc_msg *msg);
+void ps5_hdmi_set_connector(struct drm_connector *connector);
+void ps5_hdmi_clear_connector(struct drm_connector *connector);
+const struct drm_edid *ps5_hdmi_get_edid(struct drm_connector *connector);
 int icc_configuration_set_cpu_info_bit(u8 *bit);
 int icc_configuration_clear_cpu_info_bit(void);
 
