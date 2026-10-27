@@ -722,6 +722,10 @@ void amdgpu_amdkfd_set_compute_idle(struct amdgpu_device *adev, bool idle)
 	if (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
 	    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) {
 		pr_debug("GFXOFF is %s\n", idle ? "enabled" : "disabled");
+		if (gfx1013)
+			dev_dbg(adev->dev,
+				"GFX1013 COMPUTE_GFXOFF_GUARD idle=%d action=%s\n",
+				idle, idle ? "enable" : "disable");
 		amdgpu_gfx_off_ctrl(adev, idle);
 	} else if ((IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 9) &&
 		(adev->flags & AMD_IS_APU)) {

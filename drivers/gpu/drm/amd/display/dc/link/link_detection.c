@@ -173,6 +173,12 @@ static enum signal_type link_detect_sink_signal_type(struct dc_link *link,
 	enum signal_type result;
 	struct graphics_object_id enc_id;
 
+#ifdef CONFIG_X86_PS5
+	/* The Type-C route carries native DP, not a passive DP++ dongle. */
+	if (link->ps5_usbc)
+		return SIGNAL_TYPE_DISPLAY_PORT;
+#endif
+
 	if (link->is_dig_mapping_flexible)
 		enc_id = (struct graphics_object_id){.id = ENCODER_ID_UNKNOWN};
 	else
@@ -654,6 +660,13 @@ static bool wait_for_entering_dp_alt_mode(struct dc_link *link)
 	 *  function pointer, so checking to see if it is equal to 0 is the same
 	 *  as checking to see if it is null
 	 **/
+#ifdef CONFIG_X86_PS5
+	/* Native HPD or a verified receiver is required on the controller-managed route.
+	 * This does not establish the external mux or GPU RDPCS configuration.
+	 */
+	if (link->ps5_usbc)
+		return link_get_hpd_state(link);
+#endif
 	if (!link->link_enc->funcs->is_in_alt_mode)
 		return true;
 

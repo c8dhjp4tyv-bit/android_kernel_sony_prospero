@@ -994,8 +994,11 @@ bool link_decide_link_settings(struct dc_stream_state *stream,
 	}
 
 #ifdef CONFIG_X86_PS5
+	/* The internal HDMI bridge requires HBR3x4; USB-C uses sink capabilities. */
+	if (!link->ps5_usbc) {
 		link_setting->link_rate = LINK_RATE_HIGH3;
 		link_setting->lane_count = LANE_COUNT_FOUR;
+	}
 #endif
 
 	return link_setting->lane_count != LANE_COUNT_UNKNOWN &&
@@ -2264,6 +2267,12 @@ struct dc_link_settings dp_get_max_link_cap(struct dc_link *link)
 	/* get max link encoder capability */
 	if (link_enc)
 		link_enc->funcs->get_max_link_cap(link_enc, &max_link_cap);
+
+#ifdef CONFIG_X86_PS5
+	/* Experimental source budget; negotiated lane allocation is independent. */
+	if (link->ps5_usbc && max_link_cap.lane_count > link->ps5_dp_lane_count)
+		max_link_cap.lane_count = link->ps5_dp_lane_count;
+#endif
 
 	/* Lower link settings based on sink's link cap */
 	if (link->reported_link_cap.lane_count < max_link_cap.lane_count)

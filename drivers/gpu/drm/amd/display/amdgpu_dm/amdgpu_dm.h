@@ -32,8 +32,14 @@
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_plane.h>
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#endif
 #include "link_service_types.h"
 #include <drm/drm_writeback.h>
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#endif
 
 /*
  * This file contains the definition for amdgpu_display_manager
@@ -340,6 +346,18 @@ struct hpd_rx_irq_offload_work {
 struct amdgpu_display_manager {
 
 #ifdef CONFIG_X86_PS5
+	struct amdgpu_dm_connector *ps5_usbc_connector;
+	struct delayed_work ps5_usbc_work;
+	struct notifier_block ps5_usbc_notifier;
+	spinlock_t ps5_usbc_work_lock;
+	bool ps5_usbc_running;
+	bool ps5_usbc_configured;
+	bool ps5_usbc_native_hpd;
+	bool ps5_usbc_detected_active;
+	unsigned int ps5_usbc_aux_failures;
+	bool ps5_usbc_rescan;
+	bool ps5_usbc_state_valid;
+	struct ps5_usbc_state ps5_usbc_state;
 	struct delayed_work ps5_hotplug_work;
 	struct delayed_work ps5_hdmi_resetup_work;
 	unsigned long ps5_hdmi_resetup_until;

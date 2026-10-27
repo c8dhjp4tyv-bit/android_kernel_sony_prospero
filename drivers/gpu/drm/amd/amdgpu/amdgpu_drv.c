@@ -2350,10 +2350,23 @@ static int amdgpu_pci_probe(struct pci_dev *pdev,
 
 #ifdef CONFIG_X86_PS5
 	{
+		struct pci_dev *supplier;
+		struct device_link *link;
+
 		if (!spcie_is_initialized())
 			return -EPROBE_DEFER;
+		supplier = pci_get_device(PCI_VENDOR_ID_SONY, 0x9107, NULL);
+		if (!supplier)
+			return -EPROBE_DEFER;
+		/* Stop GPU/USB-C work before the ICC supplier can be unbound. */
+		link = device_link_add(&pdev->dev, &supplier->dev,
+				       DL_FLAG_AUTOREMOVE_CONSUMER);
+		pci_dev_put(supplier);
+		if (!link)
+			return -ENOMEM;
 	}
 #endif
+
 	if ((pdev->class >> 8) == PCI_CLASS_DISPLAY_VGA ||
 	    (pdev->class >> 8) == PCI_CLASS_DISPLAY_OTHER) {
 		if (drm_firmware_drivers_only() && amdgpu_modeset == -1)

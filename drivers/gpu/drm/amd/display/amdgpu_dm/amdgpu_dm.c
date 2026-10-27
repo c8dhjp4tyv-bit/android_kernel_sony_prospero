@@ -3055,10 +3055,14 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 	r = amdgpu_dm_init(adev);
 	if (r)
 		goto err_release_i2c;
+#ifdef CONFIG_X86_PS5
+	/* HDMI uses controller notifications; USB-C uses its physical HPD. */
 	INIT_DELAYED_WORK(&adev->dm.ps5_hotplug_work, dm_ps5_hotplug_work_func);
 	INIT_DELAYED_WORK(&adev->dm.ps5_hdmi_resetup_work, dm_ps5_hdmi_resetup_work_func);
 	adev->dm.ps5_hdmi_resetup_until = jiffies;
 	hdmi_set_hotplug_handler(dm_ps5_hotplug_handler, &adev->dm);
+	amdgpu_dm_ps5_usbc_init(&adev->dm);
+#endif
 	amdgpu_dm_hpd_init(adev);
 
 	r = dm_oem_i2c_hw_init(adev);
@@ -3089,12 +3093,15 @@ static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 	hdmi_set_hotplug_handler(NULL, NULL);
 	cancel_delayed_work_sync(&adev->dm.ps5_hotplug_work);
 	cancel_delayed_work_sync(&adev->dm.ps5_hdmi_resetup_work);
+	amdgpu_dm_ps5_usbc_stop(&adev->dm);
 #endif
+
 	if (adev->dm.i2c_devres_group)
 		devres_release_group(adev->dev, adev->dm.i2c_devres_group);
 
 	amdgpu_dm_hpd_fini(adev);
 #ifdef CONFIG_X86_PS5
+	amdgpu_dm_ps5_usbc_fini(&adev->dm);
 #endif
 
 	amdgpu_dm_irq_fini(adev);
@@ -3276,6 +3283,10 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_device *adev = ip_block->adev;
 	struct amdgpu_display_manager *dm = &adev->dm;
 
+#ifdef CONFIG_X86_PS5
+	amdgpu_dm_ps5_usbc_stop(dm);
+#endif
+
 	if (amdgpu_in_reset(adev)) {
 		enum dc_status res;
 
@@ -3312,8 +3323,12 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	if (!adev->dm.cached_state) {
 		int r = dm_cache_state(adev);
 
-		if (r)
+		if (r) {
+#ifdef CONFIG_X86_PS5
+			amdgpu_dm_ps5_usbc_start(dm);
+#endif
 			return r;
+		}
 	}
 
 	s3_handle_hdmi_cec(adev_to_drm(adev), true);
@@ -3506,6 +3521,9 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 	int i, r, j;
 	struct dc_commit_streams_params commit_params = {};
 
+#ifdef CONFIG_X86_PS5
+	amdgpu_dm_ps5_usbc_configure(dm);
+#endif
 	if (dm->dc->caps.ips_support) {
 		if (!amdgpu_in_reset(adev))
 			mutex_lock(&dm->dc_lock);
@@ -3585,6 +3603,9 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		mutex_unlock(&dm->dc_lock);
 
+#ifdef CONFIG_X86_PS5
+		amdgpu_dm_ps5_usbc_start(dm);
+#endif
 		/* set the backlight after a reset */
 		for (i = 0; i < dm->num_of_edps; i++) {
 			if (dm->backlight_dev[i])
@@ -3701,6 +3722,9 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 	amdgpu_dm_smu_write_watermarks_table(adev);
 
+#ifdef CONFIG_X86_PS5
+	amdgpu_dm_ps5_usbc_start(dm);
+#endif
 	drm_kms_helper_hotplug_event(ddev);
 
 	return 0;
@@ -4164,7 +4188,238 @@ static void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnector)
 }
 
 #ifdef CONFIG_X86_PS5
+static void amdgpu_dm_ps5_usbc_queue(struct amdgpu_display_manager *dm,
+				     unsigned long delay, bool rescan)
+{
+	unsigned long flags;
+
+	/* No work or lock exists until a unique VBIOS route has been selected. */
+	if (!READ_ONCE(dm->ps5_usbc_running))
+		return;
+	spin_lock_irqsave(&dm->ps5_usbc_work_lock, flags);
+	if (dm->ps5_usbc_running) {
+		dm->ps5_usbc_rescan |= rescan;
+		if (rescan)
+			mod_delayed_work(system_long_wq, &dm->ps5_usbc_work, delay);
+		else
+			queue_delayed_work(system_long_wq, &dm->ps5_usbc_work, delay);
+	}
+	spin_unlock_irqrestore(&dm->ps5_usbc_work_lock, flags);
+}
+
+static void amdgpu_dm_ps5_usbc_work(struct work_struct *work)
+{
+	struct amdgpu_display_manager *dm =
+		container_of(to_delayed_work(work), struct amdgpu_display_manager,
+			     ps5_usbc_work);
+	struct amdgpu_dm_connector *aconnector = dm->ps5_usbc_connector;
+	struct dc_link *link = aconnector->dc_link;
+	struct ps5_usbc_state state;
+	u8 dpcd[DP_RECEIVER_CAP_SIZE] = {};
+	unsigned long flags;
+	bool rescan, changed, active, native_hpd;
+	u8 mode = 0;
+	int ret, aux_ret = -ENODATA;
+
+	spin_lock_irqsave(&dm->ps5_usbc_work_lock, flags);
+	rescan = dm->ps5_usbc_rescan;
+	dm->ps5_usbc_rescan = false;
+	spin_unlock_irqrestore(&dm->ps5_usbc_work_lock, flags);
+	if (!READ_ONCE(dm->ps5_usbc_running))
+		return;
+
+	ret = ps5_usbc_dp_get_state(&state);
+	if (ret) {
+		dev_warn_ratelimited(dm->adev->dev, "USB-C state query failed: %d\n", ret);
+		state = dm->ps5_usbc_state;
+	}
+	ps5_usbc_dp_get_mode(&mode);
+	changed = !ret && (!dm->ps5_usbc_state_valid ||
+		state.dp_alt != dm->ps5_usbc_state.dp_alt ||
+		state.hpd != dm->ps5_usbc_state.hpd ||
+		state.orientation != dm->ps5_usbc_state.orientation ||
+		state.pin_assignment != dm->ps5_usbc_state.pin_assignment);
+
+	scoped_guard(mutex, &aconnector->hpd_lock) {
+		guard(mutex)(&dm->dc_lock);
+		dc_exit_ips_for_hw_access(dm->dc);
+		if (native_hpd) {
+			WRITE_ONCE(link->ps5_aux_connected, false);
+			dm->ps5_usbc_aux_failures = 0;
+		} else if (link->ps5_probe_without_hpd) {
+			/* The normal AUX path acquires the GPIO pads and enables AUX.
+			 * A valid receiver reply is required to admit detection.
+			 */
+			aux_ret = drm_dp_dpcd_read(&aconnector->dm_dp_aux.aux,
+						 DP_DPCD_REV, dpcd, sizeof(dpcd));
+			if (aux_ret == (int)sizeof(dpcd) &&
+			    ps5_usbc_dp_receiver_present(dpcd, sizeof(dpcd))) {
+				WRITE_ONCE(link->ps5_aux_connected, true);
+				dm->ps5_usbc_aux_failures = 0;
+			} else if (dm->ps5_usbc_aux_failures < 3 &&
+				   ++dm->ps5_usbc_aux_failures == 3) {
+				WRITE_ONCE(link->ps5_aux_connected, false);
+			}
+		}
+		active = native_hpd || READ_ONCE(link->ps5_aux_connected);
+	}
+	changed |= native_hpd != dm->ps5_usbc_native_hpd;
+	changed |= active != dm->ps5_usbc_detected_active;
+	dm->ps5_usbc_native_hpd = native_hpd;
+	if (!ret) {
+		dm->ps5_usbc_state = state;
+		dm->ps5_usbc_state_valid = true;
+	}
+	if (changed || rescan)
+		drm_info(aconnector->base.dev,
+			 "PS5 USB-C %s: AUX index=%u HPD index=%u mode=%u candidate_alt=%u candidate_hpd=%u native_hpd=%u logical_connected=%u aux_probe=%d orientation=%u pin=%u\n",
+			 aconnector->base.name, link->ddc_hw_inst, link->hpd_src,
+			 mode, state.dp_alt, state.hpd, native_hpd, active, aux_ret, state.orientation,
+			 state.pin_assignment);
+
+	/* Reuse DRM's connection/disconnection and MST handling, with real AUX. */
+	if (active != dm->ps5_usbc_detected_active || rescan ||
+	    (active && !aconnector->dc_sink &&
+				link->type != dc_connection_mst_branch)) {
+		handle_hpd_irq_helper(aconnector);
+		if (active && link->local_sink)
+			drm_dbg_kms(aconnector->base.dev,
+				    "PS5 USB-C AUX index=%u: DPCD rev=%#x EDID bytes=%u monitor=%s\n",
+				    link->ddc_hw_inst, link->dpcd_caps.dpcd_rev.raw,
+				    link->local_sink->dc_edid.length,
+				    link->local_sink->edid_caps.display_name);
+	}
+	amdgpu_dm_ps5_usbc_queue(dm, msecs_to_jiffies(1000), false);
+}
+
+static int amdgpu_dm_ps5_usbc_notify(struct notifier_block *nb,
+				    unsigned long event, void *data)
+{
+	struct amdgpu_display_manager *dm =
+		container_of(nb, struct amdgpu_display_manager, ps5_usbc_notifier);
+
+	amdgpu_dm_ps5_usbc_queue(dm, 0, true);
+	return NOTIFY_OK;
+}
+
+int amdgpu_dm_ps5_usbc_configure(struct amdgpu_display_manager *dm)
+{
+	int ret;
+
+	if (!dm->ps5_usbc_connector || dm->ps5_usbc_configured)
+		return 0;
+	ret = ps5_usbc_dp_enable();
+	if (ret) {
+		ps5_usbc_dp_disable();
+		dev_warn(dm->adev->dev, "USB-C DP initialization failed: %d\n", ret);
+		return ret;
+	}
+	dm->ps5_usbc_configured = ps5_usbc_dp_enabled();
+	return 0;
+}
+
+void amdgpu_dm_ps5_usbc_start(struct amdgpu_display_manager *dm)
+{
+	unsigned long flags;
+
+	if (!dm->ps5_usbc_connector)
+		return;
+	/* A rejected policy SET must not suppress native HPD/AUX observation. */
+	amdgpu_dm_ps5_usbc_configure(dm);
+	dm->ps5_usbc_state_valid = false;
+	dm->ps5_usbc_aux_failures = 0;
+	WRITE_ONCE(dm->ps5_usbc_connector->dc_link->ps5_aux_connected, false);
+	spin_lock_irqsave(&dm->ps5_usbc_work_lock, flags);
+	WRITE_ONCE(dm->ps5_usbc_running, true);
+	spin_unlock_irqrestore(&dm->ps5_usbc_work_lock, flags);
+	amdgpu_dm_ps5_usbc_queue(dm, 0, true);
+}
+
+void amdgpu_dm_ps5_usbc_stop(struct amdgpu_display_manager *dm)
+{
+	unsigned long flags;
+
+	if (!dm->ps5_usbc_connector)
+		return;
+	spin_lock_irqsave(&dm->ps5_usbc_work_lock, flags);
+	WRITE_ONCE(dm->ps5_usbc_running, false);
+	spin_unlock_irqrestore(&dm->ps5_usbc_work_lock, flags);
+	cancel_delayed_work_sync(&dm->ps5_usbc_work);
+	WRITE_ONCE(dm->ps5_usbc_connector->dc_link->ps5_aux_connected, false);
+	if (dm->ps5_usbc_configured) {
+		ps5_usbc_dp_disable();
+		dm->ps5_usbc_configured = false;
+	}
+}
+
+void amdgpu_dm_ps5_usbc_init(struct amdgpu_display_manager *dm)
+{
+	struct drm_connector_list_iter iter;
+	struct drm_connector *connector, *hdmi = NULL;
+	struct amdgpu_dm_connector *usbc = NULL;
+	unsigned int usbc_count = 0, hdmi_count = 0;
+	int ret;
+
+	drm_connector_list_iter_begin(dm->ddev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+		struct amdgpu_dm_connector *aconnector;
+		struct dc_link *link;
+
+		if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+			continue;
+		aconnector = to_amdgpu_dm_connector(connector);
+		link = aconnector->dc_link;
+		if (!link || aconnector->mst_root || link->ep_type != DISPLAY_ENDPOINT_PHY)
+			continue;
+		drm_info(dm->ddev,
+			 "PS5 display route: %s link=%u AUX index=%u (DDC%u) HPD index=%u (HPD_SOURCEID%u) BIOS USB-C=%u selected=%u\n",
+			 connector->name, link->link_index, link->ddc_hw_inst,
+			 link->ddc_hw_inst + 1, link->hpd_src, link->hpd_src + 1,
+			 link->link_id.id == CONNECTOR_ID_USBC ||
+			 link->link_enc->features.flags.bits.DP_IS_USB_C, link->ps5_usbc);
+		if (link->ps5_usbc) {
+			usbc = aconnector;
+			usbc_count++;
+		} else if (dc_is_dp_signal(link->connector_signal) ||
+			   dc_is_hdmi_signal(link->connector_signal)) {
+			hdmi = connector;
+			hdmi_count++;
+		}
+	}
+	drm_connector_list_iter_end(&iter);
+	if (hdmi_count == 1)
+		ps5_hdmi_set_connector(hdmi);
+	if (usbc_count != 1 || hdmi_count != 1) {
+		drm_warn(dm->ddev,
+			 "PS5 USB-C disabled: routing is ambiguous (USB-C=%u HDMI=%u); verify VBIOS and set usbc_dp.aux/usbc_dp.hpd\n",
+			 usbc_count, hdmi_count);
+		return;
+	}
+
+	dm->ps5_usbc_connector = usbc;
+	spin_lock_init(&dm->ps5_usbc_work_lock);
+	INIT_DELAYED_WORK(&dm->ps5_usbc_work, amdgpu_dm_ps5_usbc_work);
+	dm->ps5_usbc_notifier.notifier_call = amdgpu_dm_ps5_usbc_notify;
+	ret = ps5_usbc_register_notifier(&dm->ps5_usbc_notifier);
+	if (ret) {
+		drm_warn(dm->ddev, "PS5 USB-C notifier registration failed: %d\n", ret);
+		dm->ps5_usbc_connector = NULL;
+		return;
+	}
+	amdgpu_dm_ps5_usbc_start(dm);
+}
+
+void amdgpu_dm_ps5_usbc_fini(struct amdgpu_display_manager *dm)
+{
+	amdgpu_dm_ps5_usbc_stop(dm);
+	if (dm->ps5_usbc_connector) {
+		ps5_usbc_unregister_notifier(&dm->ps5_usbc_notifier);
+		dm->ps5_usbc_connector = NULL;
+	}
+	ps5_hdmi_set_connector(NULL);
+}
 #endif
+
 #ifdef CONFIG_X86_PS5
 /* A stream is set but its DP link failed to train. */
 static bool dm_ps5_link_failed(struct drm_device *dev)
@@ -4177,6 +4432,12 @@ static bool dm_ps5_link_failed(struct drm_device *dev)
 	drm_modeset_lock_all(dev);
 	drm_connector_list_iter_begin(dev, &iter);
 	drm_for_each_connector_iter(connector, &iter) {
+		if (connector->connector_type != DRM_MODE_CONNECTOR_DisplayPort ||
+		    !dm_ps5_is_hdmi_connector(connector) ||
+		    !connector->state || !connector->encoder)
+			continue;
+
+		acrtc = to_amdgpu_crtc(connector->encoder->crtc);
 		if (acrtc && to_dm_crtc_state(acrtc->base.state)->stream &&
 		    !to_amdgpu_dm_connector(connector)->dc_link->link_status.link_active)
 			failed = true;
@@ -4201,6 +4462,8 @@ void dm_ps5_hotplug_work_func(struct work_struct *work)
 
 	drm_connector_list_iter_begin(dev, &iter);
 	drm_for_each_connector_iter(connector, &iter) {
+		if (dm_ps5_is_hdmi_connector(connector))
+			handle_hpd_irq_helper(to_amdgpu_dm_connector(connector));
 	}
 	drm_connector_list_iter_end(&iter);
 
@@ -4234,6 +4497,14 @@ static void handle_hpd_irq(void *param)
 	struct amdgpu_dm_connector *aconnector = (struct amdgpu_dm_connector *)param;
 
 #ifdef CONFIG_X86_PS5
+	if (aconnector->dc_link->ps5_usbc) {
+		struct amdgpu_device *adev = drm_to_adev(aconnector->base.dev);
+
+		drm_dbg_kms(aconnector->base.dev, "PS5 USB-C native HPD IRQ index=%u\n",
+			    aconnector->dc_link->hpd_src);
+		amdgpu_dm_ps5_usbc_queue(&adev->dm, 0, true);
+		return;
+	}
 #endif
 	handle_hpd_irq_helper(aconnector);
 
@@ -4276,6 +4547,10 @@ static void handle_hpd_rx_irq(void *param)
 	struct hpd_rx_irq_offload_work_queue *offload_wq = &adev->dm.hpd_rx_offload_wq[idx];
 	struct dc *dc = aconnector->dc_link->ctx->dc;
 
+#ifdef CONFIG_X86_PS5
+	if (dc_link->ps5_usbc && !READ_ONCE(adev->dm.ps5_usbc_running))
+		return;
+#endif
 	memset(&hpd_irq_data, 0, sizeof(hpd_irq_data));
 
 	if (adev->dm.disable_hpd_irq)
@@ -4432,6 +4707,10 @@ static int register_hpd_handlers(struct amdgpu_device *adev)
 
 		aconnector = to_amdgpu_dm_connector(connector);
 		dc_link = aconnector->dc_link;
+#ifdef CONFIG_X86_PS5
+		if (!dc_link->ps5_usbc)
+			continue;
+#endif
 
 		if (dc_link->irq_source_hpd != DC_IRQ_SOURCE_INVALID) {
 			int_params.int_context = INTERRUPT_LOW_IRQ_CONTEXT;
@@ -5466,6 +5745,10 @@ static int amdgpu_dm_initialize_drm_device(struct amdgpu_device *adev)
 	bool psr_feature_enabled = false;
 	bool replay_feature_enabled = false;
 	int max_overlay = dm->dc->caps.max_slave_planes;
+#ifdef CONFIG_X86_PS5
+	struct dc_link *ps5_hdmi_link = NULL;
+	unsigned int ps5_hdmi_count = 0;
+#endif
 
 	dm->display_indexes_num = dm->dc->caps.max_streams;
 	/* Update the actual used number of crtc */
@@ -5611,6 +5894,22 @@ static int amdgpu_dm_initialize_drm_device(struct amdgpu_device *adev)
 	}
 
 	/* loops over all connectors on the board */
+#ifdef CONFIG_X86_PS5
+	/* Bind the unique bridge before the first boot-time EDID read. */
+	ps5_hdmi_set_connector(NULL);
+	for (i = 0; i < link_cnt; i++) {
+		struct dc_link *link = dc_get_link_at_index(dm->dc, i);
+
+		if (link && link->ep_type == DISPLAY_ENDPOINT_PHY && !link->ps5_usbc &&
+		    (dc_is_dp_signal(link->connector_signal) ||
+		     dc_is_hdmi_signal(link->connector_signal))) {
+			ps5_hdmi_link = link;
+			ps5_hdmi_count++;
+		}
+	}
+	if (ps5_hdmi_count != 1)
+		ps5_hdmi_link = NULL;
+#endif
 	for (i = 0; i < link_cnt; i++) {
 		struct dc_link *link = NULL;
 
@@ -5658,6 +5957,10 @@ static int amdgpu_dm_initialize_drm_device(struct amdgpu_device *adev)
 			dm->hpd_rx_offload_wq[aconnector->base.index].aconnector =
 				aconnector;
 
+#ifdef CONFIG_X86_PS5
+		if (link == ps5_hdmi_link)
+			ps5_hdmi_set_connector(&aconnector->base);
+#endif
 		if (!dc_link_detect_connection_type(link, &new_connection_type))
 			drm_err(adev_to_drm(adev), "KMS: Failed to detect connector\n");
 
@@ -5768,6 +6071,9 @@ static int amdgpu_dm_initialize_drm_device(struct amdgpu_device *adev)
 
 	return 0;
 fail:
+#ifdef CONFIG_X86_PS5
+	ps5_hdmi_set_connector(NULL);
+#endif
 	kfree(aencoder);
 	kfree(aconnector);
 
@@ -6703,6 +7009,17 @@ static bool adjust_colour_depth_from_display_info(
 }
 
 #ifdef CONFIG_X86_PS5
+bool dm_ps5_is_hdmi_connector(struct drm_connector *connector)
+{
+	struct dc_link *link;
+
+	if (connector->connector_type != DRM_MODE_CONNECTOR_DisplayPort &&
+	    connector->connector_type != DRM_MODE_CONNECTOR_HDMIA)
+		return false;
+
+	link = to_amdgpu_dm_connector(connector)->dc_link;
+	return link && link->ep_type == DISPLAY_ENDPOINT_PHY && !link->ps5_usbc;
+}
 
 static void dm_ps5_set_hdr_timing(struct dc_crtc_timing *timing,
 				  const struct drm_display_mode *mode,
@@ -7743,6 +8060,7 @@ static void amdgpu_dm_connector_destroy(struct drm_connector *connector)
 	struct amdgpu_display_manager *dm = &adev->dm;
 
 #ifdef CONFIG_X86_PS5
+	ps5_hdmi_clear_connector(connector);
 #endif
 	/*
 	 * Call only if mst_mgr was initialized before since it's not done
@@ -11095,8 +11413,12 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 		    (old_crtc_state->active &&
 		    (!new_crtc_state->active ||
 		     drm_atomic_crtc_needs_modeset(new_crtc_state)))) {
+			if (dm_new_crtc_state->stream &&
+			    !dm_new_crtc_state->stream->link->ps5_usbc &&
+			    dc_is_dp_signal(dm_new_crtc_state->stream->signal)) {
 				sceHdmiSetAudioMute(1);
 				sceHdmiDeviceSetVideoMute(1);
+			}
 		}
 	}
 #endif
@@ -13276,6 +13598,11 @@ void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
 
 	drm_connector_list_iter_begin(dev, &iter);
 	drm_for_each_connector_iter(connector, &iter) {
+		if (!dm_ps5_is_hdmi_connector(connector) ||
+		    !connector->state || !connector->encoder)
+			continue;
+
+		acrtc = to_amdgpu_crtc(connector->encoder->crtc);
 		/* Nothing to set up again if the link didn't train. */
 		if (acrtc && to_dm_crtc_state(acrtc->base.state)->stream &&
 		    to_amdgpu_dm_connector(connector)->dc_link->link_status.link_active)

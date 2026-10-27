@@ -567,7 +567,12 @@ static const struct resource_caps res_cap_dnc201 = {
 		.num_stream_encoder = 2,
 		.num_pll = 2,
 		.num_dwb = 0,
+#ifdef CONFIG_X86_PS5
+		/* DSC0 is verified; DSC1 is not yet usable on PS5 FAT. */
+		.num_dsc = 1,
+#else
 		.num_dsc = 0,
+#endif
 		.num_ddc = 2,
 };
 
@@ -911,6 +916,11 @@ static void dcn201_resource_destruct(struct dcn201_resource_pool *pool)
 {
 	unsigned int i;
 
+	for (i = 0; i < pool->base.res_cap->num_dsc; i++) {
+		if (pool->base.dscs[i])
+			dcn20_dsc_destroy(&pool->base.dscs[i]);
+	}
+
 	for (i = 0; i < pool->base.stream_enc_count; i++) {
 		if (pool->base.stream_enc[i] != NULL) {
 			kfree(DCN10STRENC_FROM_STRENC(pool->base.stream_enc[i]));
@@ -1072,7 +1082,11 @@ static struct resource_funcs dcn201_res_pool_funcs = {
 	.validate_bandwidth = dcn20_validate_bandwidth,
 	.populate_dml_pipes = dcn20_populate_dml_pipes_from_context,
 	.add_stream_to_ctx = dcn20_add_stream_to_ctx,
+#ifdef CONFIG_X86_PS5
+	.add_dsc_to_stream_resource = dcn20_add_dsc_to_stream_resource,
+#else
 	.add_dsc_to_stream_resource = NULL,
+#endif
 	.remove_stream_from_ctx = dcn20_remove_stream_from_ctx,
 	.acquire_free_pipe_as_secondary_dpp_pipe = dcn201_acquire_free_pipe_for_layer,
 	.release_pipe = dcn20_release_pipe,
@@ -1193,6 +1207,7 @@ static bool dcn201_resource_construct(
 
 	dcn201_ip.max_num_otg = pool->base.res_cap->num_timing_generator;
 	dcn201_ip.max_num_dpp = pool->base.pipe_count;
+	dcn201_ip.num_dsc = pool->base.res_cap->num_dsc;
 	dml_init_instance(&dc->dml, &dcn201_soc, &dcn201_ip, DML_PROJECT_DCN201);
 	{
 		struct irq_service_init_data init_data;
@@ -1272,6 +1287,15 @@ static bool dcn201_resource_construct(
 	if (pool->base.hubbub == NULL) {
 		dm_error("DC: failed to create hubbub!\n");
 		goto create_fail;
+	}
+
+	/* Reuse the DCN200 register table for the verified DSC0 engine. */
+	for (i = 0; i < pool->base.res_cap->num_dsc; i++) {
+		pool->base.dscs[i] = dcn20_dsc_create(ctx, i);
+		if (!pool->base.dscs[i]) {
+			dm_error("DC: failed to create dsc id=%d!\n", i);
+			goto create_fail;
+		}
 	}
 
 	if (!resource_construct(num_virtual_links, dc, &pool->base,

@@ -642,6 +642,8 @@ static int hidp_send_frame(struct socket *sock, unsigned char *data, int len)
 		return 0;
 
 	memset(&msg, 0, sizeof(msg));
+	/* Keep receiving input when the transmit socket is full. */
+	msg.msg_flags = MSG_DONTWAIT;
 
 	return kernel_sendmsg(sock, &msg, &iv, 1, len);
 }

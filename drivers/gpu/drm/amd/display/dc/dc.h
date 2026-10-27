@@ -1563,6 +1563,13 @@ struct dc_scratch_space {
 	/** @todo Rename. Flag an endpoint as having a programmable mapping to a DIG encoder. */
 	bool is_dig_mapping_flexible;
 	bool hpd_status; /* HPD status of link without physical HPD pin. */
+#ifdef CONFIG_X86_PS5
+	/* USB-C mux/PD controller state, bound to VBIOS AUX and HPD resources. */
+	bool ps5_usbc;
+	bool ps5_probe_without_hpd;
+	bool ps5_aux_connected; /* Logical connection backed by a real AUX reply. */
+	unsigned int ps5_dp_lane_count;
+#endif
 	bool is_hpd_pending; /* Indicates a new received hpd */
 
 	/* USB4 DPIA links skip verifying link cap, instead performing the fallback method
