@@ -6,6 +6,7 @@
 #include <linux/miscdevice.h>
 #include <linux/delay.h>
 #include <linux/smp.h>
+#include <linux/uaccess.h>
 #include <linux/ps5.h>
 #include <asm/amd/node.h>
 
@@ -13,6 +14,22 @@
 
 #define MP1_BOOST_ENTER		_IO(MP1_IOC_MAGIC, 1)
 #define MP1_BOOST_EXIT		_IO(MP1_IOC_MAGIC, 2)
+
+/*
+ * Read-only SMU queries, PS5 Pro with the Viola GPU firmware only.  arg is
+ * passed to the SMU, val receives its reply.
+ */
+struct mp1_query {
+	__u32 arg;
+	__u32 val;
+};
+
+#define MP1_GET_SMU_VERSION		_IOWR(MP1_IOC_MAGIC, 3, struct mp1_query)
+#define MP1_QUERY_CORE_PSTATE		_IOWR(MP1_IOC_MAGIC, 4, struct mp1_query)
+#define MP1_QUERY_ACTIVE_WGP		_IOWR(MP1_IOC_MAGIC, 6, struct mp1_query)
+#define MP1_GET_GFX_FREQ		_IOWR(MP1_IOC_MAGIC, 7, struct mp1_query)
+#define MP1_QUERY_VDDCR_SOC_CLOCK	_IOWR(MP1_IOC_MAGIC, 8, struct mp1_query)
+/* Read gfx clock and temperature from hwmon. */
 
 #define CPU_MHZ_MIN		3200
 #define CPU_MHZ_MAX		3500
@@ -38,13 +55,22 @@
 #define MP1_C2PMSG_96		0x3b10a80
 #define MP1_C2PMSG_98		0x3b10a88
 
+#define PPSMC_MSG_GetSmuVersion				0x02
+#define PPSMC_MSG_QueryCorePstate			0x0C
+#define PPSMC_MSG_QueryVddcrSocClock			0x11
 #define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressHigh	0x16
 #define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressLow	0x17
+#define PPSMC_MSG_RequestActiveWgp			0x18
+#define PPSMC_MSG_QueryActiveWgp			0x1E
 #define PPSMC_MSG_UniversalModeEntry			0x22
 #define PPSMC_MSG_UniversalModeExit			0x23
 #define PPSMC_MSG_SleepEntry				0x24
 #define PPSMC_MSG_GfxCacWeightOperation			0x2F
 #define PPSMC_MSG_L3CacWeightOperation			0x30
+#define PPSMC_MSG_GetGfxFrequency			0x37
+
+/* PS5 Pro (Viola A0).  The SMU reports 0x1e == 30 active WGPs (60 CUs). */
+#define PS5PRO_ACTIVE_WGP_COUNT				0x1e
 
 struct mp1_msg {
 	u32 arg;
@@ -200,6 +226,212 @@ static const struct bapm_param_set bapm_param_set_2 = {
 		{1, 0x3f85d724}, {1, 0x3df94e6d}, {1, 0xbc2c0ab6}, {1, 0x3d1582c2},
 		{1, 0x3c437be5}, {1, 0x3f3de47f}, {1, 0x3f40c129}, {1, 0x3f3cc9e7},
 		{1, 0x3f41350f}, {1, 0x3f3dcec6}, {1, 0x3f3e1c51}
+	}
+};
+
+static const struct bapm_param_set bapm_param_set_3 = {
+	.dpm_wac = {
+		0x0000c3adb08d0000, 0x00a800008d000000, 0xa000008e000000a6, 0x00000000c900a500,
+		0xc8d000d3b8daea00, 0x0000d000a3d200dc, 0x00bfc80000c6f100, 0x00fe00000000ad00,
+		0x0000abb300000000, 0x00008600000000cf, 0x00ae0095ff000000, 0x000000000000ac00,
+		0x00b00000008500ad, 0x0098849600b18000, 0xa2a38bac00b00000, 0x97007479000092ab,
+		0x0095a30000008f00, 0x000000b5000000a0, 0x0000c200a80000bd, 0x0000bcc1c4b2a300,
+		0xa700000000000000,
+	},
+	.l3_cacw = {
+		[71] = 0x3ff80000,
+	},
+	.gfx_cacw = {
+		[0] = 0x00000a3d,
+		[1] = 0x12b20000,
+		[2] = 0x0000087c,
+		[5] = 0x0000144d,
+		[6] = 0x0000000a,
+		[7] = 0x0000021b,
+		[14] = 0x324b0730,
+		[16] = 0x06890000,
+		[17] = 0x000071c8,
+		[19] = 0x00000605,
+		[20] = 0x10eb0000,
+		[21] = 0x00001611,
+		[22] = 0x0000e0e9,
+		[23] = 0x031885dc,
+		[24] = 0x09f80000,
+		[27] = 0x107e247d,
+		[28] = 0x1ae90000,
+		[30] = 0x59fb0000,
+		[33] = 0x000014bb,
+		[54] = 0x000000b4,
+		[60] = 0x0000f3f3,
+		[63] = 0x000002e8,
+		[64] = 0x000031f3,
+		[66] = 0x070c0000,
+		[71] = 0x00000948,
+		[72] = 0x06fb0000,
+		[76] = 0x14190000,
+		[78] = 0x0000ffff,
+		[81] = 0x000061cb,
+		[82] = 0x0d40a81c,
+		[83] = 0x000032b4,
+		[84] = 0x000009ba,
+	},
+	.gfx_cacw_len = 88,
+	.bapm_param = {
+		[0] = {1, 0x3d02a964},
+		[1] = {1, 0xbe67f8b7},
+		[2] = {1, 0x3f31acd4},
+		[3] = {1, 0x3e00d57b},
+		[4] = {1, 0xbdeff796},
+		[5] = {1, 0x3f15666a},
+		[6] = {1, 0x3704564d},
+		[7] = {1, 0x3ecc6361},
+		[8] = {1, 0x3f487a30},
+		[9] = {1, 0x40080000},
+		[10] = {1, 0x3cd4cccd},
+		[11] = {1, 0xbc2c0ab6},
+		[12] = {1, 0x3d1582c2},
+		[13] = {1, 0x367468e6},
+		[14] = {1, 0x3eacdf35},
+		[15] = {1, 0x3f299066},
+		[16] = {1, 0x40080000},
+		[17] = {1, 0x3cd4cccd},
+		[18] = {1, 0xbc2c0ab6},
+		[19] = {1, 0x3d1582c2},
+		[20] = {1, 0x3590f484},
+		[21] = {1, 0x40cacccd},
+		[22] = {1, 0x41bf039f},
+		[23] = {1, 0x424f7a04},
+		[24] = {1, 0x3fbb5fce},
+		[25] = {1, 0x4143200f},
+		[26] = {1, 0xbc816b59},
+		[27] = {1, 0x3d41513a},
+		[49] = {1, 0x41be52e7},
+		[50] = {1, 0x42500b5a},
+		[51] = {1, 0x3fc8e425},
+		[52] = {1, 0x413325da},
+		[53] = {1, 0xbc816b59},
+		[54] = {1, 0x3d41513a},
+		[55] = {1, 0x3e1d8684},
+		[56] = {1, 0xbe7eb875},
+		[57] = {1, 0x3f3c6e05},
+		[58] = {1, 0x41bd74c7},
+		[59] = {1, 0x424f4b48},
+		[60] = {1, 0x3fdb3746},
+		[61] = {1, 0x40cb9d32},
+		[62] = {1, 0xbc816b59},
+		[63] = {1, 0x3d41513a},
+		[64] = {1, 0x3e6ed012},
+		[65] = {1, 0xbf0a9203},
+		[66] = {1, 0x3f859638},
+		[67] = {1, 0x41c55b1f},
+		[68] = {1, 0x42498aed},
+		[69] = {1, 0x3fd1f78b},
+		[70] = {1, 0x40d31d5a},
+		[71] = {1, 0xbc816b59},
+		[72] = {1, 0x3d41513a},
+		[73] = {1, 0x3e571591},
+		[74] = {1, 0xbee541d9},
+		[75] = {1, 0x3f753817},
+		[76] = {1, 0x41c2be4f},
+		[77] = {1, 0x424a50fa},
+		[78] = {1, 0x3fe6818a},
+		[79] = {1, 0x4064ccb7},
+		[80] = {1, 0xbc816b59},
+		[81] = {1, 0x3d41513a},
+		[82] = {1, 0x3e77f83b},
+		[83] = {1, 0xbf096eaf},
+		[84] = {1, 0x3f84ffd3},
+		[85] = {1, 0x41c87143},
+		[86] = {1, 0x42472e15},
+		[87] = {1, 0x3ffd116c},
+		[88] = {1, 0x404962b5},
+		[89] = {1, 0xbc816b59},
+		[90] = {1, 0x3d41513a},
+		[91] = {1, 0x3e7ee56c},
+		[92] = {1, 0xbf118b19},
+		[93] = {1, 0x3f8952db},
+		[94] = {1, 0x3ed10cb3},
+		[95] = {1, 0x3f4a9024},
+		[96] = {1, 0x3fef0000},
+		[97] = {1, 0x3d373333},
+		[98] = {1, 0xbc2c0ab6},
+		[99] = {1, 0x3d1582c2},
+		[100] = {1, 0x3c0cc881},
+		[101] = {1, 0xbc1b08a8},
+		[102] = {1, 0x3c5a02ba},
+		[103] = {1, 0x3ed0d11f},
+		[104] = {1, 0x3f464ac2},
+		[105] = {1, 0x3fd90000},
+		[106] = {1, 0x3d8f3333},
+		[107] = {1, 0xbc2c0ab6},
+		[108] = {1, 0x3d1582c2},
+		[109] = {1, 0x3bd08045},
+		[110] = {1, 0x3c833aea},
+		[111] = {1, 0xbd913696},
+		[112] = {1, 0x3ed9cf98},
+		[113] = {1, 0x3f45eeef},
+		[114] = {1, 0x3fa40000},
+		[115] = {1, 0x3e026667},
+		[116] = {1, 0xbc2c0ab6},
+		[117] = {1, 0x3d1582c2},
+		[118] = {1, 0xbc190a68},
+		[119] = {1, 0x3e1994ba},
+		[120] = {1, 0xbee36dbf},
+		[121] = {1, 0x3edb1c78},
+		[122] = {1, 0x3f480316},
+		[123] = {1, 0x3fa90000},
+		[124] = {1, 0x3e366667},
+		[125] = {1, 0xbc2c0ab6},
+		[126] = {1, 0x3d1582c2},
+		[127] = {1, 0xbc1eb10c},
+		[128] = {1, 0x3e0d688d},
+		[129] = {1, 0xbec110c5},
+		[130] = {1, 0x3ee4c914},
+		[131] = {1, 0x3f4202b9},
+		[132] = {1, 0x3fad0000},
+		[133] = {1, 0x3e340000},
+		[134] = {1, 0xbc2c0ab6},
+		[135] = {1, 0x3d1582c2},
+		[136] = {1, 0x3c05940f},
+		[137] = {1, 0xbccee655},
+		[138] = {1, 0x3de33763},
+		[139] = {1, 0x3eae4589},
+		[140] = {1, 0x3f28dd3b},
+		[141] = {1, 0x3fef0000},
+		[142] = {1, 0x3d373333},
+		[143] = {1, 0xbc2c0ab6},
+		[144] = {1, 0x3d1582c2},
+		[145] = {1, 0x3eb099c9},
+		[146] = {1, 0x3f27b31b},
+		[147] = {1, 0x3fd90000},
+		[148] = {1, 0x3d8f3333},
+		[149] = {1, 0xbc2c0ab6},
+		[150] = {1, 0x3d1582c2},
+		[151] = {1, 0x3eb5b907},
+		[152] = {1, 0x3f25237c},
+		[153] = {1, 0x3fa40000},
+		[154] = {1, 0x3e026667},
+		[155] = {1, 0xbc2c0ab6},
+		[156] = {1, 0x3d1582c2},
+		[157] = {1, 0x3eb53237},
+		[158] = {1, 0x3f2566e5},
+		[159] = {1, 0x3fa90000},
+		[160] = {1, 0x3e366667},
+		[161] = {1, 0xbc2c0ab6},
+		[162] = {1, 0x3d1582c2},
+		[163] = {1, 0x3ebde91f},
+		[164] = {1, 0x3f210b70},
+		[165] = {1, 0x3fad0000},
+		[166] = {1, 0x3e340000},
+		[167] = {1, 0xbc2c0ab6},
+		[168] = {1, 0x3d1582c2},
+		[169] = {1, 0x3c4f22b3},
+		[170] = {1, 0xbd005db5},
+		[171] = {1, 0x3f34d0c9},
+		[172] = {1, 0x3f47596b},
+		[173] = {1, 0x3f8c6fa6},
+		[174] = {1, 0x3f78ef53},
+		[175] = {1, 0x3efd5d82},
 	}
 };
 
@@ -386,8 +618,12 @@ static int mp1_bapm_write_param(int index, int param)
 	return mp1fw_sendmsg(&msg, 0x33);
 }
 
+/* Set by ps5_mp1_viola_init(): amdgpu runs the Viola GPU firmware. */
+static bool mp1_viola;
+
 static void update_bapm_weights_smp(void *info)
 {
+	const struct bapm_param_set *set = info;
 	u64 msr_dpm_cfg;
 	int i;
 
@@ -396,31 +632,120 @@ static void update_bapm_weights_smp(void *info)
 
 	for (i = 0; i < 21; i++) {
 		wrmsrq(MSR_DPM_WAC_ACC_INDEX, i);
-		wrmsrq(MSR_DPM_WAC_DATA, bapm_param_set_2.dpm_wac[i]);
+		wrmsrq(MSR_DPM_WAC_DATA, set->dpm_wac[i]);
 	}
 
 	wrmsrq(MSR_DPM_CFG, msr_dpm_cfg);
 }
 
-static void mp1_set_bapm_param_set_all(void)
+static int ps5_bapm_set;
+module_param(ps5_bapm_set, int, 0444);
+MODULE_PARM_DESC(ps5_bapm_set, "PS5 Pro with Viola GPU firmware: BAPM parameter set (0=auto, 1..3)");
+
+static const struct bapm_param_set *mp1_viola_bapm_param_set(void)
+{
+	switch (ps5_bapm_set) {
+	case 1:
+		return &bapm_param_set_1;
+	case 2:
+		return &bapm_param_set_2;
+	case 3:
+		return &bapm_param_set_3;
+	}
+
+	/*
+	 * Sony's kernel keeps a separate BAPM tuning table per GPU variant.
+	 * Viola (PS5 Pro) uses the third table.
+	 */
+	return &bapm_param_set_3;
+}
+
+static void mp1_set_bapm_param_set_all(const struct bapm_param_set *set)
 {
 	int i;
 
-	on_each_cpu(update_bapm_weights_smp, NULL, 1);
+	on_each_cpu(update_bapm_weights_smp, (void *)set, 1);
 
-	for (i = 0; i < 80; i++) {
-		mp1_bapm_set_l3_cacw(i, bapm_param_set_2.l3_cacw[i]);
-	}
+	for (i = 0; i < 80; i++)
+		mp1_bapm_set_l3_cacw(i, set->l3_cacw[i]);
 
-	for (i = 0; i < bapm_param_set_2.gfx_cacw_len; i++) {
-		mp1_bapm_set_gfx_cacw(i, bapm_param_set_2.gfx_cacw[i]);
-	}
+	for (i = 0; i < set->gfx_cacw_len && i < ARRAY_SIZE(set->gfx_cacw); i++)
+		mp1_bapm_set_gfx_cacw(i, set->gfx_cacw[i]);
 
 	for (i = 0; i < 176; i++) {
-		if (bapm_param_set_2.bapm_param[i][0])
-			mp1_bapm_write_param(i, bapm_param_set_2.bapm_param[i][1]);
+		if (set->bapm_param[i][0])
+			mp1_bapm_write_param(i, set->bapm_param[i][1]);
 	}
 }
+
+static void mp1_viola_enable_wgps(void)
+{
+	struct mp1_msg msg = {};
+	u32 before;
+	int ret;
+
+	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_QueryActiveWgp);
+	if (ret) {
+		pr_warn("Viola: QueryActiveWgp failed: %d\n", ret);
+		return;
+	}
+
+	before = msg.resp_val;
+	if (before == PS5PRO_ACTIVE_WGP_COUNT)
+		return;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.arg = PS5PRO_ACTIVE_WGP_COUNT;
+	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_RequestActiveWgp);
+	if (ret)
+		pr_warn("Viola: RequestActiveWgp(%u) failed: %d\n",
+			PS5PRO_ACTIVE_WGP_COUNT, ret);
+	else
+		pr_info("Viola: enabled %u WGPs (was %u)\n",
+			PS5PRO_ACTIVE_WGP_COUNT, before);
+}
+
+static long mp1_query(unsigned long arg, u8 msgid)
+{
+	struct mp1_query __user *uq = (struct mp1_query __user *)arg;
+	struct mp1_query q;
+	struct mp1_msg msg = {};
+	int ret;
+
+	if (!mp1_viola)
+		return -ENOTTY;
+
+	if (copy_from_user(&q, uq, sizeof(q)))
+		return -EFAULT;
+
+	msg.arg = q.arg;
+	ret = mp1fw_sendmsg(&msg, msgid);
+	if (ret)
+		return ret;
+
+	q.val = msg.resp_val;
+	if (copy_to_user(uq, &q, sizeof(q)))
+		return -EFAULT;
+
+	return 0;
+}
+
+/*
+ * Called by amdgpu once it runs the PS5 Pro (Viola) GPU firmware.  Set 3
+ * overwrites everything set 2 wrote in mp1_init().
+ */
+void ps5_mp1_viola_init(void)
+{
+	if (mp1_viola)
+		return;
+	mp1_viola = true;
+
+	mp1_viola_enable_wgps();
+
+	pr_info("Set BAPM params (Viola)\n");
+	mp1_set_bapm_param_set_all(mp1_viola_bapm_param_set());
+}
+EXPORT_SYMBOL(ps5_mp1_viola_init);
 
 static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
@@ -438,6 +763,21 @@ static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	case MP1_BOOST_EXIT:
 		return mp1_universal_mode_exit();
+
+	case MP1_GET_SMU_VERSION:
+		return mp1_query(arg, PPSMC_MSG_GetSmuVersion);
+
+	case MP1_QUERY_CORE_PSTATE:
+		return mp1_query(arg, PPSMC_MSG_QueryCorePstate);
+
+	case MP1_QUERY_ACTIVE_WGP:
+		return mp1_query(arg, PPSMC_MSG_QueryActiveWgp);
+
+	case MP1_GET_GFX_FREQ:
+		return mp1_query(arg, PPSMC_MSG_GetGfxFrequency);
+
+	case MP1_QUERY_VDDCR_SOC_CLOCK:
+		return mp1_query(arg, PPSMC_MSG_QueryVddcrSocClock);
 
 	default:
 		return -ENOTTY;
@@ -467,7 +807,7 @@ static int __init mp1_init(void)
 	if (mode != 1) {
 		mp1_set_wc_cpu(1);
 	}
-	mp1_set_bapm_param_set_all();
+	mp1_set_bapm_param_set_all(&bapm_param_set_2);
 
 	ret = misc_register(&mp1_misc_device);
 	if (ret)

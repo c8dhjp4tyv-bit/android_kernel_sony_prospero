@@ -135,6 +135,9 @@ void hdmi_set_cec_handler(void (*handler)(void *data, const struct icc_msg *msg)
 
 void mp1_set_pm1_addr(u64 addr);
 int mp1_set_sleep_entry(void);
+void ps5_mp1_viola_init(void);
+int ps5_icc_thermal_read(u8 index, int *millidegrees);
+void ps5_thermal_viola_init(void);
 
 u64 svm_execute_guest(void *guest_func, u64 a0, u64 a1, u64 a2, u64 a3);
 
