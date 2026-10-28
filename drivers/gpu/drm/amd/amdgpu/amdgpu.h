@@ -1327,6 +1327,10 @@ struct amdgpu_device {
 	bool                            userq_halt_for_enforce_isolation;
 	struct amdgpu_uid *uid_info;
 
+#ifdef CONFIG_X86_PS5
+	/* PS5 Pro loaded its own GFX/SDMA firmware, amdgpu/viola_*.bin */
+	bool                            ps5_viola_fw;
+#endif
 	/* KFD
 	 * Must be last --ends in a flexible-array member.
 	 */
@@ -1347,6 +1351,28 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
 {
 	/* This returns full version - major/minor/rev/variant/subrevision */
 	return adev->ip_versions[ip][inst];
+}
+
+/* Viola is the Cyan Skillfish variant in the PS5 Pro, device ID 0x13DA. */
+static inline bool amdgpu_is_viola(struct amdgpu_device *adev)
+{
+#ifdef CONFIG_X86_PS5
+#else
+	return false;
+#endif
+}
+
+/*
+ * The PS5 Pro (Viola) settings are applied only with the Viola firmware.
+ * With the Cyan Skillfish firmware a PS5 Pro is driven like a base PS5.
+ */
+static inline bool amdgpu_ps5_viola_fw(struct amdgpu_device *adev)
+{
+#ifdef CONFIG_X86_PS5
+	return adev->ps5_viola_fw;
+#else
+	return false;
+#endif
 }
 
 static inline struct amdgpu_device *drm_to_adev(struct drm_device *ddev)

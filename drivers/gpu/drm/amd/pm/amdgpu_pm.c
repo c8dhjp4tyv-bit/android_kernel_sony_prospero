@@ -3777,6 +3777,20 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 	     attr == &sensor_dev_attr_in1_label.dev_attr.attr))
 		return 0;
 
+#ifdef CONFIG_X86_PS5
+	/* the PS5 Pro SMU backend has no voltage telemetry */
+	if (amdgpu_ps5_viola_fw(adev) &&
+	    (((attr == &sensor_dev_attr_in0_input.dev_attr.attr ||
+	       attr == &sensor_dev_attr_in0_label.dev_attr.attr) &&
+	      amdgpu_pm_get_sensor_generic(adev, AMDGPU_PP_SENSOR_VDDGFX,
+					   (void *)&tmp) == -EOPNOTSUPP) ||
+	     ((attr == &sensor_dev_attr_in1_input.dev_attr.attr ||
+	       attr == &sensor_dev_attr_in1_label.dev_attr.attr) &&
+	      amdgpu_pm_get_sensor_generic(adev, AMDGPU_PP_SENSOR_VDDNB,
+					   (void *)&tmp) == -EOPNOTSUPP)))
+		return 0;
+#endif
+
 	/* only few boards support vddboard */
 	if ((attr == &sensor_dev_attr_in2_input.dev_attr.attr ||
 	     attr == &sensor_dev_attr_in2_label.dev_attr.attr) &&
