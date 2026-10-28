@@ -3,6 +3,44 @@
 #ifndef _AUTOSERVO_PARAM_H
 #define _AUTOSERVO_PARAM_H
 
+#define PS5_CURVE_POINTS 8
+#define PS5_FAN_EMERGENCY_MC 90000
+
+struct ps5_fan_curve {
+	int temp[PS5_CURVE_POINTS];
+	unsigned int pwm[PS5_CURVE_POINTS];
+	int stop_temp;
+};
+
+static const struct ps5_fan_curve ps5_fan_quiet_default = {
+	.temp = { 50000, 60000, 65000, 70000, 75000, 80000, 85000, 87000 },
+	.pwm = { 26, 77, 102, 128, 166, 204, 242, 255 },
+	.stop_temp = 45000,
+};
+
+struct ps5_servo_override {
+	unsigned int offset;
+	unsigned int value;
+};
+
+static const struct ps5_servo_override ps5_fan_quiet_servo[] = {
+	{ 0, 50 * 256 },
+	{ 4, 5243 },
+	{ 8, 0 },
+	{ 12, 0 },
+	{ 16, 64 },
+	{ 20, 16 },
+	{ 24, 0x0fffffff },
+	{ 28, 0x0fffffff },
+	{ 32, 0x0fffffff },
+	{ 36, 0x0fffffff },
+	{ 40, 0 },
+	{ 56, 70 * 256 },
+	{ 60, 0 },
+	{ 64, 2621 },
+	{ 68, 0 },
+};
+
 static const u8 autoservo_param_sancarlo[] = {
 	0x00, 0x04, 0x33, 0x01, 0x33, 0x01, 0xe1, 0x00, 0x33, 0x01, 0xe1, 0x00,
 	0x00, 0x04, 0x33, 0x01, 0x00, 0x04, 0x33, 0x01, 0x33, 0x01, 0x00, 0x04,
