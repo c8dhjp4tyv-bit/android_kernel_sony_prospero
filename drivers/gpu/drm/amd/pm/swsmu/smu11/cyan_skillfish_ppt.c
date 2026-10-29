@@ -676,14 +676,22 @@ static int ps5_get_dpm_ultimate_freq(struct smu_context *smu,
 
 static bool ps5_is_dpm_running(struct smu_context *smu)
 {
+	/* Firmware manages DPM; nothing is enabled by the driver. */
 	return !smu->adev->in_suspend;
 }
+
+/*
+ * Use only callbacks that avoid generic SMU messages; Viola firmware
+ * does not implement the metrics table or feature-mask messages.
+ */
 static const struct pptable_funcs ps5_ppt_funcs = {
 	.read_sensor = ps5_read_sensor,
 	.get_enabled_mask = cyan_skillfish_get_enabled_mask,
 	.is_dpm_running = ps5_is_dpm_running,
 	.get_dpm_ultimate_freq = ps5_get_dpm_ultimate_freq,
 };
+
+/* Empty map makes smu_cmn reject unsupported SMU messages. */
 static const struct cmn2asic_msg_mapping ps5_message_map[SMU_MSG_MAX_COUNT];
 #endif
 

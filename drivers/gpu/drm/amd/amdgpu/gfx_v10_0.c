@@ -3623,6 +3623,7 @@ static const struct soc15_reg_golden golden_settings_gc_10_0_oberon[] = {
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmUTCL1_CTRL, 0x00800000, 0x00800000)
 };
 
+/* Additional golden registers for PS5 Pro, used only with Viola firmware. */
 static const struct soc15_reg_golden golden_settings_gc_10_0_viola[] = {
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_3, 0xffffffbf, 0xa0000000),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_4, 0xffffffff, 0x003c8014),

@@ -1042,6 +1042,10 @@ struct dm_atomic_state {
 struct dm_connector_state {
 	struct drm_connector_state base;
 
+#ifdef CONFIG_X86_PS5
+	struct ps5_hdmi_plan ps5_hdmi_plan;
+	bool ps5_hdmi_plan_valid;
+#endif
 	enum amdgpu_rmx_type scaling;
 	uint8_t underscan_vborder;
 	uint8_t underscan_hborder;
