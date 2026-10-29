@@ -4,12 +4,15 @@
 #define _LINUX_PS5_H
 
 #include <linux/types.h>
+#include <linux/hdmi.h>
 #include <drm/drm_modes.h>
 #include <linux/notifier.h>
 
 struct drm_connector;
 struct drm_edid;
 
+struct drm_display_info;
+struct drm_edid;
 struct hdmi_drm_infoframe;
 
 #define ICC_MSG_MIN_SIZE	0x20
@@ -60,16 +63,88 @@ int icc_query(u8 *query, u8 *reply);
 
 void hdmiSystemResume(void);
 void sceHdmiInitVideoConfig(void);
-void sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422);
+int sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422);
+struct ps5_hdmi_frl_config {
+	u8 vic;
+	u8 selector;
+	u8 bpc;
+	u8 min_rate;
+	u8 format;
+	bool limited;
+	u32 dp_kbps;
+};
+
+enum ps5_hdmi_format {
+	PS5_HDMI_RGB,
+	PS5_HDMI_444,
+	PS5_HDMI_422,
+	PS5_HDMI_420,
+};
+
+enum ps5_hdmi_plan_status {
+	PS5_HDMI_PLAN_OK,
+	PS5_HDMI_PLAN_BACKEND,
+	PS5_HDMI_PLAN_TIMING,
+	PS5_HDMI_PLAN_FORMAT,
+	PS5_HDMI_PLAN_DEPTH,
+	PS5_HDMI_PLAN_DP,
+	PS5_HDMI_PLAN_HDMI,
+	PS5_HDMI_PLAN_SINK,
+	PS5_HDMI_PLAN_STALE,
+};
+
+/* Value-owned by the atomic connector state; no pointers into EDID or blobs. */
+struct ps5_hdmi_plan {
+	struct drm_display_mode mode;
+	struct ps5_hdmi_frl_config config;
+	struct hdmi_drm_infoframe metadata;
+	u32 generation;
+	u32 hdmi_kbps;
+	u32 hdmi_capacity_kbps;
+	u32 verify_ms;
+	u8 input_format;
+	u8 output_format;
+	u8 rate_mask;
+	u8 hdcp;
+	u8 start;
+	bool hdr;
+	bool bt2020;
+	bool frl;
+};
+
+enum ps5_hdmi_plan_status
+ps5_hdmi_select_plan(const struct drm_display_mode *mode,
+		     const struct drm_display_info *info, unsigned int max_bpc,
+		     const struct hdmi_drm_infoframe *metadata, bool bt2020,
+		     u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
+		     bool limited, bool y420_allowed, struct ps5_hdmi_plan *plan);
+int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan);
+bool ps5_hdmi_recovery_enabled(void);
+void ps5_hdmi_allm_request(bool game);
+int ps5_hdmi_allm_update(void);
+void ps5_hdmi_allm_queue_update(void);
+bool ps5_hdmi_plan_connection_failed(const struct ps5_hdmi_plan *plan);
+const char *ps5_hdmi_plan_reason(enum ps5_hdmi_plan_status status);
+
+bool getHdmiFrlConfig(const struct drm_display_mode *mode, unsigned int max_bpc,
+		      struct ps5_hdmi_frl_config *config);
+bool isHdmiFrlTiming(const struct drm_display_mode *mode);
 void sceHdmiSetHdrConfig(const struct hdmi_drm_infoframe *frame, bool bt2020);
+void sceHdmiSetRgbRange(bool limited);
 void sceHdmiSetAudioConfig(int channels);
-void sceHdmiDeviceSetVideoMute(int mute);
+int sceHdmiDeviceSetVideoMute(int mute);
 void sceHdmiSetAudioMute(int mute);
 void sceHdmiOutputMode(void);
 int getHdmiConfiguration(void);
 u32 getHdmiDpAudioN(u32 default_n);
-bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p);
+bool isHdmiModeStock(const struct drm_display_mode *mode);
+bool isHdmiModeFrl(const struct drm_display_mode *mode);
+bool isHdmiSink422(const struct drm_display_info *info);
+bool isHdmiModeValid(const struct drm_display_mode *mode,
+		     const struct drm_display_info *info, int force_1080p);
+int getHdmiExtendedModes(void);
 bool isHdmiHdrSupported(void);
+bool isHdmiNative420Supported(void);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);

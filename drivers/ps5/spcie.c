@@ -510,7 +510,7 @@ static void icc_notification_work_func(struct work_struct *work)
 static int icc_notification_handler(u8 service_id, u8 *notification)
 {
 	struct icc_msg *msg = (struct icc_msg *)notification;
-	struct icc_notification entry;
+	struct icc_notification entry = {};
 
 	if (msg->length < sizeof(*msg) || msg->length > ICC_MSG_MAX_SIZE)
 		return -EPROTO;
@@ -545,8 +545,12 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 			msg = (struct icc_msg *)(icc_dev->icc_base + ICC_REPLY_OFFSET);
 
 			if (msg->msg_type & ICC_MSG_TYPE_NOTIF) {
-				icc_dev->notification_length = min(msg->length, ICC_MSG_MAX_SIZE);
+				icc_dev->notification_length =
+					clamp_t(u16, msg->length, sizeof(*msg), ICC_MSG_MAX_SIZE);
 				memcpy(icc_dev->notification, msg, icc_dev->notification_length);
+				/* Keep the length field within the copied notification. */
+				msg = (struct icc_msg *)icc_dev->notification;
+				msg->length = icc_dev->notification_length;
 
 				writew(0, icc_dev->icc_base + ICC_REG_EMW);
 				writew(1, icc_dev->icc_base + ICC_REG_EMR);
@@ -555,8 +559,11 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 
 				icc_notification_handler(msg->service_id, icc_dev->notification);
 			} else if (msg->msg_type & ICC_MSG_TYPE_REPLY) {
-				icc_dev->reply_length = min(msg->length, ICC_MSG_MAX_SIZE);
+				icc_dev->reply_length =
+					clamp_t(u16, msg->length, sizeof(*msg), ICC_MSG_MAX_SIZE);
 				memcpy(icc_dev->reply, msg, icc_dev->reply_length);
+				msg = (struct icc_msg *)icc_dev->reply;
+				msg->length = icc_dev->reply_length;
 
 				writew(0, icc_dev->icc_base + ICC_REG_EMW);
 				writew(1, icc_dev->icc_base + ICC_REG_EMR);

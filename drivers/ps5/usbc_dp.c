@@ -27,7 +27,7 @@
  */
 static bool enable;
 module_param(enable, bool, 0444);
-MODULE_PARM_DESC(enable, "Prepare FAT USB-C DP policy: Sony/Genesys RAM allowlist and NORMAL mode (default: off; enabling it resets any USB device on the port)");
+MODULE_PARM_DESC(enable, "Prepare FAT USB-C DP policy: supported-device RAM table and NORMAL mode (default: off; enabling it resets any USB device on the port)");
 
 static unsigned int dp_lanes = 4;
 module_param(dp_lanes, uint, 0444);
@@ -125,7 +125,7 @@ static int checked_query(u8 service, u16 command, u8 first, u8 second,
 
 static int usbc_set_supported_devices(void)
 {
-	/* ICC 0x19 replaces the RAM table, so retain both firmware Sony rows.
+	/* ICC 0x19 replaces the RAM table, so retain both original firmware entries.
 	 * Wire records are LE16 VID, LE16 PID min/max, LE32 flags (10 bytes).
 	 * flags bit 0 = PDOnly, bit 1 = Caesar. Genesys identifies the tested
 	 * USB-C/DP cable candidate; its exact PD PID has not been captured.
@@ -146,7 +146,7 @@ static int usbc_set_supported_devices(void)
 				 USBC_SET_SUPPORTED_DEVICES, devices,
 				 sizeof(devices), 0, NULL);
 	if (!ret)
-		pr_info("USB-C controller accepted Sony + Genesys supported-device RAM policy\n");
+		pr_info("USB-C controller accepted supported-device RAM policy\n");
 	return ret;
 }
 

@@ -653,10 +653,7 @@ static const struct bapm_param_set *mp1_viola_bapm_param_set(void)
 		return &bapm_param_set_3;
 	}
 
-	/*
-	 * Sony's kernel keeps a separate BAPM tuning table per GPU variant.
-	 * Viola (PS5 Pro) uses the third table.
-	 */
+	/* Viola (PS5 Pro) uses the third BAPM tuning table. */
 	return &bapm_param_set_3;
 }
 

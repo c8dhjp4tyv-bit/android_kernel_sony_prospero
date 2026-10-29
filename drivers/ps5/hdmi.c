@@ -2,15 +2,51 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/crc32.h>
+#include <linux/delay.h>
 #include <linux/hdmi.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/ps5.h>
+#include <linux/sched.h>
+#include <linux/workqueue.h>
+#include <drm/drm_connector.h>
 #include <drm/drm_edid.h>
 #include <linux/unaligned.h>
 
 #define HDMI_IC_TYPE_FLAVA3	2
 #define HDMI_IC_TYPE_VERDE	3
+
+/* Allow for HDCP failing after output startup: event 4, or an abort about 3.2 s later. */
+#define HDCP_ABORT_MS		5000
+
+static int extended_modes = 1;
+module_param(extended_modes, int, 0444);
+MODULE_PARM_DESC(extended_modes, "Extended modes (0 = disabled, 1 = enabled (default), 2 = enabled and preferred)");
+
+static bool frl_4k120;
+module_param(frl_4k120, bool, 0644);
+MODULE_PARM_DESC(frl_4k120, "Enable experimental native FRL on FLAVA3, including 4K100/120 (default off)");
+
+static unsigned int frl_yuv420;
+module_param(frl_yuv420, uint, 0644);
+MODULE_PARM_DESC(frl_yuv420, "Experimental native FRL 4:2:0: 0 = disabled (default), 1 = fallback, 2 = prefer when the mode permits it");
+
+static bool frl_recovery;
+module_param(frl_recovery, bool, 0644);
+MODULE_PARM_DESC(frl_recovery, "Experimental bounded format/depth recovery after a native FRL failure (default off)");
+
+/* ALLM policy; the "allm" parameter is defined with its setter below. */
+static unsigned int allm;
+
+/*
+ * TMDS AVI content signalling. Clear IT content and content type when ALLM
+ * controls game mode; native FRL already uses this policy.
+ */
+static unsigned int allm_avi = 1;
+module_param(allm_avi, uint, 0644);
+MODULE_PARM_DESC(allm_avi, "TMDS AVI content from the next modeset: 0 = IT content Game, 1 = clear IT content/type while ALLM is enabled (default), 2 = always clear IT content/type");
 
 struct icc_i2c_msg {
 	u8 code;
@@ -104,6 +140,7 @@ struct i2c_context {
 };
 
 static struct i2c_context i2c_ctx;
+static DEFINE_MUTEX(i2c_lock);
 
 static u8 hdmi_ic_type;
 static u8 tmds_polarity;
@@ -111,11 +148,164 @@ static u8 tmds_ch_swap;
 static u8 dp_polarity;
 static u8 dp_ch_swap;
 static bool scrambling;
+static bool manual_timing;
+static bool frl_output_active;
+/* The FRL rate the IC trained with the sink, from its EDID notification */
+static u8 frl_trained_rate;
+module_param_named(frl_rate, frl_trained_rate, byte, 0444);
+MODULE_PARM_DESC(frl_rate, "FRL rate in byte 0 of the last EDID notification (read only)");
 static bool hdr_enabled;
 static bool bt2020_enabled;
+static unsigned long hdcp_abort_until;
+
+/* Track FRL failures for the current physical connection. */
+static DEFINE_MUTEX(frl_state_lock);
+static bool frl_edid_valid;
+static u32 frl_edid_crc;
+static unsigned int frl_sink_generation;
+static bool frl_failed;
+static u8 frl_rate_max;
+module_param_named(frl_rate_max, frl_rate_max, byte, 0444);
+MODULE_PARM_DESC(frl_rate_max, "Highest FRL rate the IC reported for the current connection (read only)");
+static bool sink_cta_422;
+static bool sink_cta_444;
+static u8 sink_y420_modes[256];
+static bool sink_allm;
+module_param_named(allm_sink, sink_allm, bool, 0444);
+MODULE_PARM_DESC(allm_sink, "Y if the sink advertises ALLM in its HF-VSDB or HF-SCDB (read only)");
+/* The connector content type is Game */
+static bool allm_game;
+/* Confirmed-on state; meaningful only while allm_valid is true. */
+static bool allm_active;
+/* A partial ICC failure makes the packet state unknown until a checked retry. */
+static bool allm_valid;
+module_param(allm_valid, bool, 0444);
+MODULE_PARM_DESC(allm_valid, "Y if ALLM state is confirmed for the current output (read only)");
+static bool allm_ready;
+module_param(allm_active, bool, 0444);
+MODULE_PARM_DESC(allm_active, "Y if ALLM is confirmed on; check allm_valid for unknown state (read only)");
+/* The last logged 4K120 decision, reset by each EDID notification */
+static int frl_decision_logged = -1;
+
+/* Defined in frl-native.inc; also serializes TMDS setups and live ALLM updates. */
+static struct mutex frl_setup_lock;
+static int frl_send_hdcp_mode(u8 value);
+static bool frl_plan_valid(const struct ps5_hdmi_plan *plan);
+static bool frl_mode_config(const struct drm_display_mode *mode, unsigned int max_bpc,
+			    struct ps5_hdmi_frl_config *config);
+
+#include "frl-detect.inc"
+#include "frl-recovery.inc"
+
+static struct frl_failure_cache frl_failures;
+
+static bool frl_sink_failed(void)
+{
+	bool failed;
+
+	mutex_lock(&frl_state_lock);
+	failed = frl_edid_valid && frl_failed;
+	mutex_unlock(&frl_state_lock);
+	return failed;
+}
+
+static unsigned int frl_get_sink_generation(void)
+{
+	unsigned int generation;
+
+	mutex_lock(&frl_state_lock);
+	generation = frl_sink_generation;
+	mutex_unlock(&frl_state_lock);
+	return generation;
+}
+
+static void frl_mark_failed(unsigned int generation)
+{
+	mutex_lock(&frl_state_lock);
+	if (frl_edid_valid && generation == frl_sink_generation)
+		frl_failed = true;
+	mutex_unlock(&frl_state_lock);
+}
+
+static void frl_record_failure(const struct ps5_hdmi_plan *plan, bool fatal)
+{
+	mutex_lock(&frl_state_lock);
+	if (frl_edid_valid && plan->generation == frl_sink_generation &&
+	    (!READ_ONCE(frl_recovery) || fatal || !frl_failure_add(&frl_failures, plan)))
+		frl_failed = true;
+	mutex_unlock(&frl_state_lock);
+}
+
+bool ps5_hdmi_recovery_enabled(void)
+{
+	return READ_ONCE(frl_recovery);
+}
+EXPORT_SYMBOL(ps5_hdmi_recovery_enabled);
+
+static int frl_failed_set(const char *val, const struct kernel_param *kp)
+{
+	bool mark;
+	int ret = kstrtobool(val, &mark);
+
+	if (ret)
+		return ret;
+	/* Nothing to mark before HDMI init, e.g. from the command line. */
+	if (!hdmi_ic_type)
+		return 0;
+	if (mark) {
+		frl_mark_failed(frl_get_sink_generation());
+	} else {
+		mutex_lock(&frl_state_lock);
+		frl_failed = false;
+		memset(&frl_failures, 0, sizeof(frl_failures));
+		mutex_unlock(&frl_state_lock);
+	}
+	WRITE_ONCE(frl_decision_logged, -1);
+	pr_info("native FRL %s for this display; replug or re-probe it to apply\n",
+		mark ? "disabled" : "allowed again");
+	return 0;
+}
+
+static int frl_failed_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "%c\n", frl_sink_failed() ? 'Y' : 'N');
+}
+
+static const struct kernel_param_ops frl_failed_ops = {
+	.set = frl_failed_set,
+	.get = frl_failed_get,
+};
+module_param_cb(frl_failed, &frl_failed_ops, NULL, 0644);
+MODULE_PARM_DESC(frl_failed, "Y after native FRL failed on this display; write N or replug to try FRL again");
+
+/* HDCP is off by default: authentication failures can leave the output muted. */
+static int hdcp_mode = 3;
+
+static int hdcp_mode_set(const char *val, const struct kernel_param *kp)
+{
+	int mode, ret = kstrtoint(val, 0, &mode);
+
+	if (ret)
+		return ret;
+	if (mode < -1 || mode > 3)
+		return -EINVAL;
+	WRITE_ONCE(hdcp_mode, mode);
+	/* Before HDMI init, hdmiSystemResume() sends it. */
+	if (mode >= 0 && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3)
+		pr_info("HDCP mode %d sent: %d\n", mode, frl_send_hdcp_mode(mode));
+	return 0;
+}
+
+static const struct kernel_param_ops hdcp_mode_ops = {
+	.set = hdcp_mode_set,
+	.get = param_get_int,
+};
+module_param_cb(hdcp_mode, &hdcp_mode_ops, &hdcp_mode, 0644);
+MODULE_PARM_DESC(hdcp_mode, "HDCP mode for the HDMI output, applied at the next mode set: -1 = keep the existing setting, 0 = on, 1 = off, 2 = on with HDCP 2.2, 3 = off with the HDCP 2.2 bit set (default)");
 
 static void i2c_init(u8 code)
 {
+	mutex_lock(&i2c_lock);
 	i2c_ctx.msg_cur = i2c_ctx.msg_buf;
 	i2c_ctx.msg_hdr = (struct icc_i2c_msg *)i2c_ctx.msg_cur;
 
@@ -139,10 +329,16 @@ static int i2c_exec(void)
 	msg->msg_type = 0;
 	msg->length = sizeof(*msg) + i2c_ctx.msg_hdr->length;
 	memcpy(msg->data, i2c_ctx.msg_hdr, i2c_ctx.msg_hdr->length);
+	mutex_unlock(&i2c_lock);
 
 	ret = icc_query(buf, buf);
 	if (ret)
 		return ret;
+	if (msg->service_id != ICC_SERVICE_ID_HDMI || msg->msg_type != 0x4000 ||
+	    msg->length < sizeof(*msg) + 2 || msg->length > ICC_MSG_MAX_SIZE)
+		return -EPROTO;
+	if (msg->data[0] || msg->data[1])
+		return -EIO;
 
 	return 0;
 }
@@ -528,6 +724,9 @@ static void sceControlHdmiEvent(u8 enable)
 
 void hdmiSystemResume(void)
 {
+	int mode = READ_ONCE(hdcp_mode);
+	int ret;
+
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
 		/* Needed for audio to come back after a replug. */
 		sceSetBackToUnpluggedSequence();
@@ -542,6 +741,12 @@ void hdmiSystemResume(void)
 		sceSetEdidSequence(3);
 		sceSetWaitPllSequence();
 		unk_akv();
+		/* Set the HDCP mode before enabling HDMI events. */
+		if (mode >= 0) {
+			ret = frl_send_hdcp_mode(mode);
+			if (ret)
+				pr_warn("HDCP mode %d failed at init: %d\n", mode, ret);
+		}
 	}
 	sceControlHdmiEvent(1);
 }
@@ -561,9 +766,10 @@ static void sceDisableEncode(void)
 	i2c_mask(0x7a8b, 0x00, 0x07);
 	i2c_delay(100);
 	i2c_exec();
+	WRITE_ONCE(hdcp_abort_until, jiffies);
 }
 
-static void initIsrForFlava3(void)
+static int initIsrForFlava3(void)
 {
 	i2c_init(0);
 	i2c_begin_block();
@@ -585,10 +791,10 @@ static void initIsrForFlava3(void)
 	if (tmds_ch_swap == 1) {
 		i2c_mask(0x701a, 0xb1, 0xff);
 	}
-	i2c_exec();
+	return i2c_exec();
 }
 
-static void initDpForFlava3(void)
+static int initDpForFlava3(unsigned int delay_ms)
 {
 	i2c_init(0);
 	i2c_begin_block();
@@ -616,11 +822,11 @@ static void initDpForFlava3(void)
 	i2c_write(0x603c, 0x04);
 	i2c_write(0x100e, 0x10);
 	i2c_end_block();
-	i2c_delay(2);
+	i2c_delay(delay_ms);
 	i2c_write(0x6005, 0x01);
-	i2c_delay(2);
+	i2c_delay(delay_ms);
 	i2c_write(0x6008, 0x00);
-	i2c_exec();
+	return i2c_exec();
 }
 
 static void configVSyncSettingFlava3(void)
@@ -636,7 +842,7 @@ static void configVSyncSettingFlava3(void)
 	i2c_exec();
 }
 
-static void configParamFlava3Pre(void)
+static int configParamFlava3Pre(void)
 {
 	i2c_init(1);
 	i2c_begin_block();
@@ -647,10 +853,10 @@ static void configParamFlava3Pre(void)
 	i2c_write(0x7077, 0x00);
 	i2c_write(0x7079, 0x80);
 	i2c_end_block();
-	i2c_exec();
+	return i2c_exec();
 }
 
-static void configLinkTrainingFlava3(void)
+static int configLinkTrainingFlava3(void)
 {
 	i2c_init(1);
 	i2c_begin_block();
@@ -668,10 +874,10 @@ static void configLinkTrainingFlava3(void)
 	i2c_write(0x6a01, 0x4d);
 	i2c_waitset(0x60f9, 0x1a);
 	i2c_waitset(0x6083, 0x02);
-	i2c_exec();
+	return i2c_exec();
 }
 
-static void initHdmiPhyForFlava3_1st(void)
+static int initHdmiPhyForFlava3_1st(void)
 {
 	i2c_init(0);
 	i2c_begin_block();
@@ -709,10 +915,10 @@ static void initHdmiPhyForFlava3_1st(void)
 	i2c_write(0x7030, 0x36);
 	i2c_write(0x7025, 0x77);
 	i2c_end_block();
-	i2c_exec();
+	return i2c_exec();
 }
 
-static void initHdmiPhyForFlava3_2nd(void)
+static int initHdmiPhyForFlava3_2nd(void)
 {
 	i2c_init(0);
 	i2c_begin_block();
@@ -755,25 +961,152 @@ static void initHdmiPhyForFlava3_2nd(void)
 	i2c_write(0x7030, 0x3b);
 	i2c_write(0x7026, 0xef);
 	i2c_end_block();
-	i2c_exec();
+	return i2c_exec();
 }
 
-static void mask_7203(void)
+/* Caller holds frl_state_lock; notification callbacks must never take setup_lock. */
+static void allm_reset_locked(void)
 {
-	i2c_init(1);
-	i2c_mask(0x7203, 0x00, 0x80);
-	i2c_exec();
+	WRITE_ONCE(allm_ready, false);
+	WRITE_ONCE(allm_valid, false);
+	WRITE_ONCE(allm_active, false);
 }
 
-static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
-					  unsigned int bpc, bool yuv422)
+static void allm_reset(void)
+{
+	mutex_lock(&frl_state_lock);
+	allm_reset_locked();
+	mutex_unlock(&frl_state_lock);
+}
+
+/* Publish only against the connection that accepted the converter message. */
+static bool allm_record(unsigned int generation, bool on, bool valid)
+{
+	bool matches;
+
+	mutex_lock(&frl_state_lock);
+	matches = generation == frl_sink_generation && frl_edid_valid;
+	if (matches) {
+		WRITE_ONCE(allm_ready, true);
+		WRITE_ONCE(allm_valid, valid);
+		WRITE_ONCE(allm_active, valid && on);
+	}
+	mutex_unlock(&frl_state_lock);
+	return matches;
+}
+
+static bool allm_wanted(void)
+{
+	unsigned int policy = READ_ONCE(allm);
+
+	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 && READ_ONCE(frl_edid_valid) &&
+	       READ_ONCE(sink_allm) &&
+	       (policy == 2 || (policy == 1 && READ_ONCE(allm_game)));
+}
+
+/* HF-VSIF with ALLM_Mode set; off clears 7203 bit 7 to stop the packet. */
+static int setAllmFlava3(bool on)
+{
+	/* PB1-PB28: OUI C4-5D-D8, version 1, ALLM_Mode (PB5 bit 1) */
+	u8 payload[28] = { 0xd8, 0x5d, 0xc4, 0x01, 0x02 };
+
+	i2c_init(1);
+	if (on) {
+		i2c_mask(0x7206, 0x80, 0x80);
+		i2c_mask(0x7203, 0x00, 0x04);
+		i2c_mask(0x7203, 0x80, 0x80);
+		i2c_mask(0x7214, 0x10, 0x10);
+		i2c_begin_block();
+		i2c_write_data(0x72c0, (u8[]){0x81, 0x01, 0x05}, 3);
+		i2c_write_data(0x72c4, payload, sizeof(payload));
+		i2c_end_block();
+		i2c_mask(0x7204, 0x80, 0x80);
+		i2c_waitclear(0x7204, 0x80);
+	} else {
+		i2c_mask(0x7203, 0x00, 0x80);
+	}
+	return i2c_exec();
+}
+
+static bool isTimingValid(const struct drm_display_mode *mode)
+{
+	if (mode->flags & ~(DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_NHSYNC |
+			    DRM_MODE_FLAG_PVSYNC | DRM_MODE_FLAG_NVSYNC))
+		return false;
+
+	if (mode->hdisplay < 640 || mode->hdisplay > 3840 ||
+	    mode->vdisplay < 480 || mode->vdisplay > 2160 ||
+	    mode->clock < 25000 || mode->clock > 600000)
+		return false;
+
+	if (mode->hsync_start < mode->hdisplay ||
+	    mode->hsync_end <= mode->hsync_start ||
+	    mode->htotal < mode->hsync_end || mode->htotal > 65535 ||
+	    mode->htotal - mode->hsync_start < 2 ||
+	    mode->vsync_start < mode->vdisplay ||
+	    mode->vsync_end <= mode->vsync_start ||
+	    mode->vtotal < mode->vsync_end || mode->vtotal > 65535)
+		return false;
+
+	return (u64)mode->htotal * mode->vtotal <= 0x100000000ULL &&
+	       (u64)mode->htotal * (mode->vsync_end - mode->vsync_start) <= 0x1000000ULL;
+}
+
+static bool isManualTiming(const struct drm_display_mode *mode)
+{
+	return mode->flags == (DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_NVSYNC) &&
+	       isTimingValid(mode);
+}
+
+static bool isManualMode(const struct drm_display_mode *mode)
+{
+	if (!isManualTiming(mode))
+		return false;
+
+	/* 1440p */
+	if (mode->hdisplay == 2560 && mode->vdisplay == 1440)
+		return mode->clock > 340000;
+
+	return mode->clock <= 297000 && !drm_match_cea_mode(mode);
+}
+
+static void setManualTimingFlava3(const struct drm_display_mode *mode)
+{
+	u16 hstart = mode->htotal - mode->hsync_start - 2;
+	u16 vstart = mode->vtotal - mode->vsync_start + 1;
+	u16 width = mode->hdisplay - 1;
+	u16 height = mode->vdisplay - 1;
+	u16 htotal = mode->htotal - 1;
+	u16 hsync = mode->hsync_end - mode->hsync_start - 1;
+	u32 frame = (u32)mode->htotal * mode->vtotal - 1;
+	u32 vsync = (u32)mode->htotal * (mode->vsync_end - mode->vsync_start) - 1;
+	u16 clock = mode->clock / 1000;
+
+	i2c_write_data(0x7042, (u8[]){hstart, hstart >> 8, vstart, vstart >> 8,
+		       width, width >> 8, height, height >> 8}, 8);
+	i2c_write(0x704f, 0x12);
+	i2c_write_data(0x7063, (u8[]){htotal, htotal >> 8, hsync, hsync >> 8,
+		       frame, frame >> 8, frame >> 16, frame >> 24,
+		       vsync, vsync >> 8, vsync >> 16}, 11);
+	i2c_write_data(0x7078, (u8[]){clock, 0x80 | ((clock >> 8) & 0x07)}, 2);
+}
+
+static int setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
+					 unsigned int bpc, bool yuv422,
+					 const struct ps5_hdmi_frl_config *config, bool bt2020)
 {
 	u8 vic = drm_match_cea_mode(mode);
-	int hz = drm_mode_vrefresh(mode);
+	bool manual = isManualMode(mode);
+	bool frl = config;
+	int ret;
+
+	if (frl && (config->bpc != bpc || config->format > PS5_HDMI_420 ||
+		    yuv422 != (bool)(config->format == PS5_HDMI_422)))
+		return -EINVAL;
 
 	i2c_init(1);
 	i2c_mask(0x7021, 0x00, 0xf0);
-	i2c_delay(500);
+	i2c_delay(frl ? 300 : 500);
 	i2c_begin_block();
 	i2c_write(0x100c, 0x01);
 	i2c_write_data(0x68a0, (u8[]){0x96, 0x04}, 2);
@@ -781,10 +1114,17 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
 	i2c_write(0x7019, 0x00);
 	i2c_write(0x100c, 0x01);
 	i2c_write(0x7005, 0x80);
-	i2c_write(0x7009, 0x00);
+	i2c_write(0x7009, frl && !yuv422 && bpc > 8 ? 0xc0 | (bpc - 8) / 2 : 0x00);
 	i2c_write(0x7040, 0x42);
 	i2c_write(0x7225, 0x28);
-	if (vic == 16 || vic == 63) {
+	if (frl) {
+		i2c_write_data(0x7227, (u8[]){config->selector, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 6);
+	} else if (manual) {
+		/* Set manual timing */
+		i2c_write_data(0x7227, (u8[]){0x05, 0x00}, 2);
+		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 6);
+	} else if (vic == 16 || vic == 63) {
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){vic, 0x00}, 2);
 		i2c_write_data(0x7070, (u8[]){vic, vic, 0x00, 0x00, 0x00, 0x00}, 6);
@@ -796,20 +1136,32 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
 		/* Set VIC and content type */
 		i2c_write_data(0x7227, (u8[]){0x06, 0x00}, 2);
 		i2c_write_data(0x7070, (u8[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 6);
+	} else {
+		pr_warn("unsupported mode " DRM_MODE_FMT "\n", DRM_MODE_ARG(mode));
 	}
-	i2c_write(0x70c0, 0xdc);
-	i2c_write(0x621b, 0x00);
-	i2c_write(0x629a, 0x00);
+	i2c_write(0x70c0, frl && config->format == PS5_HDMI_420 ? 0xc0 : 0xdc);
+	i2c_write(0x621b, frl && config->format == PS5_HDMI_420 ? 0x01 : 0x00);
+	i2c_write(0x629a, frl && config->format == PS5_HDMI_420 ? 0x08 : 0x00);
 	/* Set color format */
-	if (yuv422) {
+	/* Formats 32/33 unpack native DP 4:2:0 at the receiver. */
+	if (frl && config->format == PS5_HDMI_420) {
+		u8 code = bt2020 ? 0x0e : 0x04;
+
+		i2c_write_data(0x70c4, (u8[]){code, code}, 2);
+	} else if (frl && config->format == PS5_HDMI_444) {
+		i2c_write_data(0x70c4, (u8[]){0x06, 0x06}, 2);
+	} else if (frl && config->format == PS5_HDMI_RGB && config->limited) {
+		i2c_write_data(0x70c4, (u8[]){0x0a, 0x0a}, 2);
+	} else if (yuv422) {
 		i2c_write_data(0x70c4, (u8[]){0x04, 0x04}, 2);
 	} else {
 		i2c_write_data(0x70c4, (u8[]){0x08, 0x08}, 2);
 	}
-	i2c_write(0x70c2, 0x00);
+	i2c_write(0x70c2, frl && config->format == PS5_HDMI_420 ? 0x03 : 0x00);
 	i2c_write(0x70fe, 0x02);
 	/* Set color depth */
-	i2c_write(0x70c3, yuv422 && bpc == 12 ? 0x02 : 0x00);
+	i2c_write(0x70c3, (frl || yuv422 ? (bpc - 8) / 2 : 0x00) |
+		  (frl && config->format == PS5_HDMI_RGB && config->limited ? 0x10 : 0));
 	i2c_write(0x7018, (tmds_polarity == 1) << 1);
 	if (tmds_ch_swap == 1) {
 		i2c_end_block();
@@ -818,7 +1170,18 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
 	}
 	i2c_write(0x10e7, 0xff);
 	i2c_write(0x7202, 0x20);
-	if (vic == 97) {
+	/* Refresh the 1440p counters after a manual timing has been used. */
+	if (manual || (manual_timing && mode->hdisplay == 2560 &&
+		       mode->vdisplay == 1440 && isTimingValid(mode)))
+		setManualTimingFlava3(mode);
+	if (frl) {
+		i2c_write_data(0x7070, (u8[]){vic, vic}, 2);
+		i2c_write(0x7072, 0x00);
+		i2c_write(0x7074, 0x00);
+		i2c_write(0x7206, 0x80);
+		i2c_write(0x7203, 0x61);
+		i2c_write(0x7011, 0xff);
+	} else if (vic == 97) {
 		i2c_write(0x7072, 0x01);
 		i2c_write(0x7074, 0x07);
 		i2c_write(0x7206, 0x80);
@@ -830,12 +1193,29 @@ static void setHdmiBasicVideoConfigFlava3(const struct drm_display_mode *mode,
 	}
 	i2c_end_block();
 	i2c_waitclear(0x7011, 0xff);
-	i2c_exec();
+	ret = i2c_exec();
+
+	if (manual)
+		manual_timing = true;
+	return ret;
 }
 
-static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
+/* Clear IT content and content type; ALLM carries game mode. */
+static bool avi_stock_content(void)
+{
+	unsigned int mode = READ_ONCE(allm_avi);
+	unsigned int policy = READ_ONCE(allm);
+
+	return mode == 2 || (mode == 1 && READ_ONCE(sink_allm) &&
+			     (policy == 1 || policy == 2));
+}
+
+static int setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 {
 	u8 vic = drm_match_cea_mode(mode);
+	bool manual = isManualMode(mode);
+	bool scramble = mode->clock > 340000;
+	int ret;
 
 	i2c_init(1);
 	i2c_waitset(0x10e7, 0x80);
@@ -843,15 +1223,33 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 		/* Set VIC */
 		i2c_mask(0x7227, vic, 0xff);
 	}
-	/* Enable IT content */
-	i2c_mask(0x7226, 1 << 7, 0x80);
-	/* Set content type (game) */
-	i2c_mask(0x7228, 3 << 4, 0x30);
-	i2c_write(0x7204, 0x40);
-	i2c_waitclear(0x7204, 0x40);
+	if (manual) {
+		i2c_cmd_2_1(0x7231, 0x00);
+		i2c_cmd_2_1(0x7232, 0x00);
+		i2c_mask(0x7226, 0x00, 0x80);
+		i2c_mask(0x7228, 0x00, 0x30);
+		i2c_write(0x7204, 0x41);
+		i2c_waitclear(0x7204, 0x41);
+	} else if (avi_stock_content()) {
+		/* Clear IT content and content type for TMDS. */
+		i2c_cmd_2_1(0x7231, 0x00);
+		i2c_cmd_2_1(0x7232, 0x00);
+		i2c_mask(0x7226, 0x00, 0x80);
+		i2c_mask(0x7228, 0x00, 0x30);
+		i2c_write(0x7204, 0x40);
+		i2c_waitclear(0x7204, 0x40);
+		pr_debug("AVI IT content/type cleared, ALLM policy %u\n", READ_ONCE(allm));
+	} else {
+		/* Enable IT content */
+		i2c_mask(0x7226, 1 << 7, 0x80);
+		/* Set content type (game) */
+		i2c_mask(0x7228, 3 << 4, 0x30);
+		i2c_write(0x7204, 0x40);
+		i2c_waitclear(0x7204, 0x40);
+	}
 	i2c_delay(10);
 	i2c_begin_block();
-	if (vic == 97) {
+	if (scramble) {
 		i2c_write(0x7019, 0x01);
 	} else {
 		i2c_write(0x7019, 0x00);
@@ -867,15 +1265,14 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 	i2c_waitclear(0x7a84, 0x01);
 	i2c_begin_block();
 	i2c_write(0x7a8b, 0x05);
-	if (vic == 97 || scrambling) {
-		i2c_write(0x7c00, vic == 97 ? 0x03 : 0x00);
+	if (scramble || scrambling) {
+		i2c_write(0x7c00, scramble ? 0x03 : 0x00);
 		i2c_write_data(0x7a80, (u8[]){0xa8, 0x20, 0x00, 0x80}, 4);
 	}
 	i2c_end_block();
-	if (vic == 97 || scrambling) {
+	if (scramble || scrambling)
 		i2c_waitclear(0x7a84, 0x01);
-	}
-	scrambling = vic == 97;
+	scrambling = scramble;
 	i2c_begin_block();
 	i2c_write(0x7021, 0xff);
 	i2c_write(0x700a, 0x02);
@@ -883,20 +1280,53 @@ static void setVideoAdditionalConfigFlava3(const struct drm_display_mode *mode)
 	i2c_end_block();
 	i2c_delay(700);
 	i2c_write(0x7a8b, 0x00);
+	/* Start TMDS output, and HDCP unless 5/1 turned it off */
 	i2c_cmd_5_3(0x01);
-	i2c_exec();
+	ret = i2c_exec();
+
+	WRITE_ONCE(hdcp_abort_until, jiffies + msecs_to_jiffies(HDCP_ABORT_MS));
+	return ret;
 }
 
-static void setHdmiVideoConfigFlava3(const struct drm_display_mode *mode,
-				     unsigned int bpc, bool yuv422)
+static int setHdmiVideoConfigFlava3(const struct drm_display_mode *mode,
+				    unsigned int bpc, bool yuv422)
 {
-	configParamFlava3Pre();
-	configLinkTrainingFlava3();
-	setHdmiBasicVideoConfigFlava3(mode, bpc, yuv422);
-	initHdmiPhyForFlava3_1st();
-	initHdmiPhyForFlava3_2nd();
-	mask_7203();
-	setVideoAdditionalConfigFlava3(mode);
+	unsigned int generation;
+	bool allm;
+	int ret, packet_ret;
+
+	mutex_lock(&frl_setup_lock);
+	generation = frl_get_sink_generation();
+	allm = allm_wanted();
+	allm_reset();
+	ret = configParamFlava3Pre();
+	if (ret)
+		goto out;
+	ret = configLinkTrainingFlava3();
+	if (ret)
+		goto out;
+	ret = setHdmiBasicVideoConfigFlava3(mode, bpc, yuv422, NULL, false);
+	if (ret)
+		goto out;
+	ret = initHdmiPhyForFlava3_1st();
+	if (ret)
+		goto out;
+	ret = initHdmiPhyForFlava3_2nd();
+	if (ret)
+		goto out;
+	packet_ret = setAllmFlava3(allm);
+	ret = setVideoAdditionalConfigFlava3(mode);
+	if (ret)
+		goto out;
+	if (!allm_record(generation, allm, !packet_ret))
+		ret = -ENODEV;
+	if (packet_ret)
+		pr_warn("ALLM setup failed: %d\n", packet_ret);
+out:
+	if (ret)
+		allm_reset();
+	mutex_unlock(&frl_setup_lock);
+	return ret;
 }
 
 static void setHdrConfigFlava3(const struct hdmi_drm_infoframe *frame, bool bt2020)
@@ -904,6 +1334,7 @@ static void setHdrConfigFlava3(const struct hdmi_drm_infoframe *frame, bool bt20
 	struct hdmi_drm_infoframe sdr;
 	u8 data[HDMI_INFOFRAME_SIZE(DRM)];
 	bool hdr = frame != NULL;
+	int ret;
 
 	/* Sinks keep the last InfoFrame, send EOTF 0 when leaving HDR. */
 	if (!frame && hdr_enabled) {
@@ -930,9 +1361,24 @@ static void setHdrConfigFlava3(const struct hdmi_drm_infoframe *frame, bool bt20
 		i2c_write(0x7204, 0x40);
 		i2c_waitclear(0x7204, 0x40);
 	}
-	i2c_exec();
+	ret = i2c_exec();
+	if (ret) {
+		pr_err("failed to set HDR configuration: %d\n", ret);
+		return;
+	}
 	hdr_enabled = hdr;
 	bt2020_enabled = bt2020;
+}
+
+static void setRgbRangeFlava3(bool limited)
+{
+	i2c_init(1);
+	/* Set RGB and YCC quantization range */
+	i2c_mask(0x7226, limited ? 0x04 : 0x08, 0x0c);
+	i2c_mask(0x7228, limited ? 0x00 : 0x40, 0xc0);
+	i2c_write(0x7204, 0x40);
+	i2c_waitclear(0x7204, 0x40);
+	i2c_exec();
 }
 
 static void setHdmiAudioConfigBasic(int channels)
@@ -1143,27 +1589,236 @@ static void sceHdmiSetAudioConfigVerde(int channels)
 	setAudioConfigForVerde(channels);
 }
 
+#include "frl-native.inc"
+
+/* amdgpu: whether the connector content type is Game, for the next ALLM decision */
+void ps5_hdmi_allm_request(bool game)
+{
+	WRITE_ONCE(allm_game, game);
+}
+EXPORT_SYMBOL(ps5_hdmi_allm_request);
+
+/* Apply a changed ALLM decision to the running output without a modeset. */
+int ps5_hdmi_allm_update(void)
+{
+	unsigned int generation;
+	bool on, ready, valid, active;
+	int ret = 0;
+
+	if (hdmi_ic_type != HDMI_IC_TYPE_FLAVA3)
+		return 0;
+	mutex_lock(&frl_setup_lock);
+	mutex_lock(&frl_state_lock);
+	generation = frl_sink_generation;
+	ready = allm_ready && frl_edid_valid;
+	valid = allm_valid;
+	active = allm_active;
+	on = allm_wanted();
+	mutex_unlock(&frl_state_lock);
+	if (ready && (!valid || on != active)) {
+		ret = setAllmFlava3(on);
+		if (!allm_record(generation, on, !ret))
+			ret = -ENODEV;
+		if (ret)
+			pr_warn("ALLM %s failed: %d\n", on ? "on" : "off", ret);
+		else
+			pr_debug("ALLM %s\n", on ? "on" : "off");
+	}
+	mutex_unlock(&frl_setup_lock);
+	return ret;
+}
+EXPORT_SYMBOL(ps5_hdmi_allm_update);
+
+static void allm_update_work_func(struct work_struct *work)
+{
+	ps5_hdmi_allm_update();
+}
+static DECLARE_WORK(allm_update_work, allm_update_work_func);
+
+/* amdgpu: the HF-VSIF write waits on the IC, so keep it out of the commit. */
+void ps5_hdmi_allm_queue_update(void)
+{
+	queue_work(system_dfl_wq, &allm_update_work);
+}
+EXPORT_SYMBOL(ps5_hdmi_allm_queue_update);
+
+static int allm_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int policy;
+	int ret = kstrtouint(val, 0, &policy);
+
+	if (ret)
+		return ret;
+	if (policy > 2)
+		return -EINVAL;
+	WRITE_ONCE(allm, policy);
+	/* Before HDMI init the IC type is unknown, and the first setup applies it. */
+	return ps5_hdmi_allm_update();
+}
+
+static const struct kernel_param_ops allm_ops = {
+	.set = allm_set,
+	.get = param_get_uint,
+};
+module_param_cb(allm, &allm_ops, &allm, 0644);
+MODULE_PARM_DESC(allm, "Experimental ALLM on FLAVA3 for sinks that support it: 0 = off (default), 1 = while the content type is Game, 2 = always; applies to the running output");
+
 void sceHdmiInitVideoConfig(void)
 {
+	int mode = READ_ONCE(hdcp_mode);
+
+	mutex_lock(&frl_setup_lock);
+	allm_reset();
+	/* As in the FRL setup, 5/1 comes first and applies at the next start. */
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 && mode >= 0 && frl_send_hdcp_mode(mode))
+		pr_warn("5/1=%02x failed\n", mode);
 	stopHdcpHw();
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
 		sceDisableEncode();
+		if (READ_ONCE(frl_output_active)) {
+			if (frl_scdc_write_stopped(0x31, 0x00))
+				pr_err("failed to clear sink FRL rate during modeset\n");
+			else
+				WRITE_ONCE(frl_output_active, false);
+		}
 		initIsrForFlava3();
-		initDpForFlava3();
+		initDpForFlava3(2);
 		configVSyncSettingFlava3();
 	} else {
 		initVerde();
 	}
+	mutex_unlock(&frl_setup_lock);
 }
 EXPORT_SYMBOL(sceHdmiInitVideoConfig);
 
-void sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422)
+/* Accept a four-lane polarity mask and a permutation, or firmware defaults. */
+static bool frl_wiring_valid(void)
 {
-	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		setHdmiVideoConfigFlava3(mode, bpc, yuv422);
-	} else {
-		setHdmiVideoConfigVerde(mode);
+	u8 seen = 0;
+	unsigned int lane;
+
+	if (dp_polarity != 0xff && dp_polarity > 0x0f)
+		return false;
+	if (dp_ch_swap == 0xff)
+		return true;
+	for (lane = 0; lane < 4; lane++) {
+		u8 bit = 1 << ((dp_ch_swap >> (lane * 2)) & 3);
+
+		if (seen & bit)
+			return false;
+		seen |= bit;
 	}
+	return true;
+}
+
+/* Converter timing selectors are shared across displays, not EDID IDs. */
+static bool frl_mode_config(const struct drm_display_mode *mode, unsigned int max_bpc,
+			    struct ps5_hdmi_frl_config *config)
+{
+	struct ps5_hdmi_frl_config candidate = {
+		.vic = drm_match_cea_mode(mode),
+		.bpc = max_bpc >= 10 ? 10 : 8,
+		.min_rate = 4,
+		.format = PS5_HDMI_422,
+		.limited = true,
+	};
+	u64 kbps;
+
+	if (max_bpc < 8 || mode->clock <= 0)
+		return false;
+	switch (candidate.vic) {
+	case 117: /* 2160p100, 16:9 */
+	case 119: /* 2160p100, 64:27 */
+		candidate.selector = 10;
+		break;
+	case 118: /* 2160p120, 16:9 */
+	case 120: /* 2160p120, 64:27 */
+		candidate.selector = 11;
+		break;
+	default:
+		return false;
+	}
+	/* The uncompressed DP input is four HBR3 lanes with 8b/10b coding. */
+	for (; candidate.bpc >= 8; candidate.bpc -= 2) {
+		kbps = (u64)mode->clock * candidate.bpc * 2;
+		if (kbps > 25920000)
+			continue;
+		candidate.dp_kbps = kbps;
+		*config = candidate;
+		return true;
+	}
+	return false;
+}
+
+bool getHdmiFrlConfig(const struct drm_display_mode *mode, unsigned int max_bpc,
+		      struct ps5_hdmi_frl_config *config)
+{
+	return READ_ONCE(frl_4k120) && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 &&
+	       frl_wiring_valid() && frl_mode_config(mode, max_bpc, config);
+}
+EXPORT_SYMBOL(getHdmiFrlConfig);
+
+bool isHdmiFrlTiming(const struct drm_display_mode *mode)
+{
+	struct ps5_hdmi_frl_config config;
+
+	return frl_mode_config(mode, 10, &config);
+}
+EXPORT_SYMBOL(isHdmiFrlTiming);
+
+bool isHdmiModeFrl(const struct drm_display_mode *mode)
+{
+	struct ps5_hdmi_frl_config config;
+
+	return getHdmiFrlConfig(mode, 10, &config);
+}
+EXPORT_SYMBOL(isHdmiModeFrl);
+
+#include "frl-plan.inc"
+
+const char *ps5_hdmi_plan_reason(enum ps5_hdmi_plan_status status)
+{
+	static const char * const reasons[] = {
+		[PS5_HDMI_PLAN_OK] = "accepted",
+		[PS5_HDMI_PLAN_BACKEND] = "FRL disabled or unsupported converter/wiring",
+		[PS5_HDMI_PLAN_TIMING] = "unsupported converter timing",
+		[PS5_HDMI_PLAN_FORMAT] = "unsupported sink or converter format",
+		[PS5_HDMI_PLAN_DEPTH] = "depth ceiling or HDR metadata conflict",
+		[PS5_HDMI_PLAN_DP] = "internal DP capacity exceeded",
+		[PS5_HDMI_PLAN_HDMI] = "HDMI capacity or FRL rate unavailable",
+		[PS5_HDMI_PLAN_SINK] = "sink capability, policy or failed connection",
+		[PS5_HDMI_PLAN_STALE] = "connection changed during planning",
+	};
+
+	return status < ARRAY_SIZE(reasons) ? reasons[status] : "invalid plan status";
+}
+EXPORT_SYMBOL(ps5_hdmi_plan_reason);
+
+bool ps5_hdmi_plan_connection_failed(const struct ps5_hdmi_plan *plan)
+{
+	bool failed;
+
+	mutex_lock(&frl_state_lock);
+	failed = frl_edid_valid && plan->generation == frl_sink_generation &&
+		 (frl_failed || (READ_ONCE(frl_recovery) &&
+		  frl_failure_mask(&frl_failures, &plan->mode, plan->hdr, plan->bt2020,
+				   plan->config.limited) &
+		  frl_failure_bit(plan->config.format, plan->config.bpc)));
+	mutex_unlock(&frl_state_lock);
+	return failed;
+}
+EXPORT_SYMBOL(ps5_hdmi_plan_connection_failed);
+
+int sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422)
+{
+	if (isHdmiFrlTiming(mode)) {
+		pr_warn("FRL timing requires sceHdmiSetFrlVideoConfig()\n");
+		return -EINVAL;
+	}
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3)
+		return setHdmiVideoConfigFlava3(mode, bpc, yuv422);
+	setHdmiVideoConfigVerde(mode);
+	return 0;
 }
 EXPORT_SYMBOL(sceHdmiSetVideoConfig);
 
@@ -1175,15 +1830,31 @@ void sceHdmiSetHdrConfig(const struct hdmi_drm_infoframe *frame, bool bt2020)
 }
 EXPORT_SYMBOL(sceHdmiSetHdrConfig);
 
-void sceHdmiDeviceSetVideoMute(int mute)
+/* The converter resets RGB range signaling to full on each modeset. */
+void sceHdmiSetRgbRange(bool limited)
 {
+	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3)
+		setRgbRangeFlava3(limited);
+}
+EXPORT_SYMBOL(sceHdmiSetRgbRange);
+
+int sceHdmiDeviceSetVideoMute(int mute)
+{
+	int ret;
+
 	i2c_init(4);
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
 		i2c_write(0x705f, (mute == 1) << 7);
 	} else {
 		i2c_mask(0x105, mute != 1, 0x03);
 	}
-	i2c_exec();
+	ret = i2c_exec();
+	/* The reply format is only known on FLAVA3. */
+	if (hdmi_ic_type != HDMI_IC_TYPE_FLAVA3)
+		return 0;
+	if (ret)
+		allm_reset();
+	return ret;
 }
 EXPORT_SYMBOL(sceHdmiDeviceSetVideoMute);
 
@@ -1260,17 +1931,13 @@ u32 getHdmiDpAudioN(u32 default_n)
 }
 EXPORT_SYMBOL(getHdmiDpAudioN);
 
-bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
+bool isHdmiModeStock(const struct drm_display_mode *mode)
 {
 	u8 vic = drm_match_cea_mode(mode);
 
-	if (force_1080p)
-		return vic == 16; /* 1080p60 */
-
 	/* 1440p */
-	if (mode->hdisplay == 2560 && mode->vdisplay == 1440) {
+	if (mode->hdisplay == 2560 && mode->vdisplay == 1440)
 		return mode->clock == 241500 || mode->clock == 241700;
-	}
 
 	switch (vic) {
 	case 16: /* 1080p60 */
@@ -1281,6 +1948,190 @@ bool isHdmiModeValid(const struct drm_display_mode *mode, int force_1080p)
 
 	return false;
 }
+EXPORT_SYMBOL(isHdmiModeStock);
+
+/* Include 4:2:2 capability from every CTA block. */
+bool isHdmiSink422(const struct drm_display_info *info)
+{
+	return info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422) ||
+	       READ_ONCE(sink_cta_422);
+}
+EXPORT_SYMBOL(isHdmiSink422);
+
+static bool frl_config_allowed(const struct ps5_hdmi_frl_config *config,
+			       const struct drm_display_info *info)
+{
+	struct frl_inputs in = {
+		.lanes = info->hdmi.max_lanes,
+		.rate_per_lane = info->hdmi.max_frl_rate_per_lane,
+		.ycbcr422 = isHdmiSink422(info),
+		.failed = frl_sink_failed(),
+		.rate = READ_ONCE(frl_trained_rate),
+		.rate_max = READ_ONCE(frl_rate_max),
+		.min_rate = config->min_rate,
+	};
+	enum frl_reason reason = frl_4k120_reason(&in);
+
+	/* Mode validation runs per mode and per probe; log each change once. */
+	if (xchg(&frl_decision_logged, reason) != reason)
+		pr_info("FRL %s (FRL rate %u, %u on this connection, EDID %u lanes x %u Gbps, 4:2:2 %s)\n",
+			frl_reasons[reason], in.rate, in.rate_max, in.lanes,
+			in.rate_per_lane, in.ycbcr422 ? "yes" : "no");
+	return reason == FRL_OK;
+}
+
+enum ps5_hdmi_plan_status
+ps5_hdmi_select_plan(const struct drm_display_mode *mode,
+		     const struct drm_display_info *info, unsigned int max_bpc,
+		     const struct hdmi_drm_infoframe *metadata, bool bt2020,
+		     u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
+		     bool limited, bool y420_allowed, struct ps5_hdmi_plan *plan)
+{
+	unsigned int yuv420 = READ_ONCE(frl_yuv420);
+	struct ps5_hdmi_plan candidate;
+	struct frl_caps caps = {
+		.dp_kbps = min(dp_capacity_kbps, 25920000U),
+		.converter_rate = 4,
+		.tmds_khz = info->max_tmds_clock ?: 165000,
+		.scrambling = info->hdmi.scdc.supported && info->hdmi.scdc.scrambling.supported,
+		.preferred_format = preferred_format,
+		.limited = limited,
+		.rgb_depths = BIT(8) |
+			(info->edid_hdmi_rgb444_dc_modes & DRM_EDID_HDMI_DC_30 ? BIT(10) : 0) |
+			(info->edid_hdmi_rgb444_dc_modes & DRM_EDID_HDMI_DC_36 ? BIT(12) : 0),
+		.y420_depths = BIT(8) |
+			(info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_30 ? BIT(10) : 0) |
+			(info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_36 ? BIT(12) : 0),
+		.prefer420 = yuv420 == 2,
+		.y444_depths = BIT(8) |
+			(info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_30 ? BIT(10) : 0) |
+			(info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_36 ? BIT(12) : 0),
+		.enabled = READ_ONCE(frl_4k120) && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 &&
+			   frl_wiring_valid(),
+	};
+	enum ps5_hdmi_plan_status status;
+	u8 rate, y420_mode, vic = drm_match_cea_mode(mode);
+	enum frl_reason policy_reason;
+	struct frl_inputs in = {
+		.lanes = info->hdmi.max_lanes,
+		.rate_per_lane = info->hdmi.max_frl_rate_per_lane,
+		.min_rate = 4,
+	};
+
+	if (!caps.enabled)
+		return PS5_HDMI_PLAN_BACKEND;
+	if (drm_mode_is_420_only(info, mode) && !yuv420)
+		return PS5_HDMI_PLAN_FORMAT;
+	if (metadata && metadata->eotf != HDMI_EOTF_SMPTE_ST2084)
+		return PS5_HDMI_PLAN_DEPTH;
+	if (metadata && !(info->hdr_sink_metadata.hdmi_type1.eotf & BIT(metadata->eotf)))
+		return PS5_HDMI_PLAN_SINK;
+	/* Pair the connection generation with its admission state. */
+	mutex_lock(&frl_state_lock);
+	if (edid_crc != frl_edid_crc) {
+		mutex_unlock(&frl_state_lock);
+		return PS5_HDMI_PLAN_STALE;
+	}
+	caps.generation = frl_sink_generation;
+	if (READ_ONCE(frl_recovery))
+		caps.failed_candidates = frl_failure_mask(&frl_failures, mode,
+							  metadata, bt2020, limited);
+	in.failed = frl_failed;
+	in.rate = frl_trained_rate;
+	in.rate_max = frl_rate_max;
+	caps.formats = BIT(PS5_HDMI_RGB);
+	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422) || sink_cta_422)
+		caps.formats |= BIT(PS5_HDMI_422);
+	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444) || sink_cta_444)
+		caps.formats |= BIT(PS5_HDMI_444);
+	y420_mode = sink_y420_modes[vic];
+	/* The extension-local map and DRM's must both permit 4:2:0 here. */
+	if (y420_allowed && (yuv420 == 1 || yuv420 == 2) &&
+	    (y420_mode & (Y420_ONLY | Y420_ALSO)) &&
+	    (drm_mode_is_420_only(info, mode) || drm_mode_is_420_also(info, mode)))
+		caps.formats |= BIT(PS5_HDMI_420);
+	if (drm_mode_is_420_only(info, mode) || y420_mode & Y420_ONLY)
+		caps.formats &= BIT(PS5_HDMI_420);
+	in.ycbcr422 = true;
+	policy_reason = frl_4k120_reason(&in);
+	if (!frl_edid_valid) {
+		mutex_unlock(&frl_state_lock);
+		return PS5_HDMI_PLAN_SINK;
+	}
+	mutex_unlock(&frl_state_lock);
+	if (policy_reason != FRL_OK)
+		caps.converter_rate = 0;
+	for (rate = 1; rate <= 6; rate++) {
+		static const u8 lanes[] = { 0, 3, 3, 4, 4, 4, 4 };
+		static const u8 gbps[] = { 0, 3, 6, 6, 8, 10, 12 };
+
+		if (in.lanes >= lanes[rate] && in.rate_per_lane >= gbps[rate])
+			caps.sink_rate = rate;
+	}
+	status = frl_select_plan(mode, &caps, max_bpc, metadata, bt2020, &candidate);
+	if (status != PS5_HDMI_PLAN_OK)
+		return status;
+	/* HDCP off with the HDCP 2.2 bit set; the IC picks the FRL rate. */
+	candidate.hdcp = 3;
+	candidate.start = 0x02;
+	candidate.verify_ms = 2000;
+	if (candidate.generation != frl_get_sink_generation())
+		return PS5_HDMI_PLAN_STALE;
+	*plan = candidate;
+	return PS5_HDMI_PLAN_OK;
+}
+EXPORT_SYMBOL(ps5_hdmi_select_plan);
+
+int getHdmiExtendedModes(void)
+{
+	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 ? extended_modes : 0;
+}
+EXPORT_SYMBOL(getHdmiExtendedModes);
+
+bool isHdmiModeValid(const struct drm_display_mode *mode,
+		     const struct drm_display_info *info, int force_1080p)
+{
+	struct ps5_hdmi_frl_config config;
+	struct ps5_hdmi_plan plan;
+
+	if (force_1080p)
+		return drm_match_cea_mode(mode) == 16; /* 1080p60 */
+
+	/* Native 4:2:0 needs FRL, VERDE keeps the stock check. */
+	if (drm_mode_is_420_only(info, mode) && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3)
+		return ps5_hdmi_select_plan(mode, info, 10, NULL, false, 25920000,
+				    READ_ONCE(frl_edid_crc), PS5_HDMI_RGB, false, true,
+				    &plan) == PS5_HDMI_PLAN_OK;
+
+	if (isHdmiModeStock(mode))
+		return true;
+
+	/* The plan supplies the required FRL rate for this converter timing. */
+	if (getHdmiFrlConfig(mode, 10, &config))
+		return (READ_ONCE(frl_yuv420) || frl_config_allowed(&config, info)) &&
+		       ps5_hdmi_select_plan(mode, info, 10, NULL, false, 25920000,
+					    READ_ONCE(frl_edid_crc), PS5_HDMI_RGB, false, true,
+					    &plan) == PS5_HDMI_PLAN_OK;
+
+	if (!getHdmiExtendedModes())
+		return false;
+
+	/* Use the stock 1440p setup up to 297 MHz. */
+	if (mode->hdisplay == 2560 && mode->vdisplay == 1440 &&
+	    mode->clock <= 297000) {
+		if (!isManualTiming(mode))
+			return false;
+	} else if (!isManualMode(mode)) {
+		return false;
+	}
+
+	/* Default to 165 MHz when the EDID has no HDMI VSDB. */
+	if (mode->clock > (info->max_tmds_clock ?: 165000))
+		return false;
+
+	return mode->clock <= 340000 ||
+	       (info->hdmi.scdc.supported && info->hdmi.scdc.scrambling.supported);
+}
 EXPORT_SYMBOL(isHdmiModeValid);
 
 bool isHdmiHdrSupported(void)
@@ -1288,6 +2139,12 @@ bool isHdmiHdrSupported(void)
 	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3;
 }
 EXPORT_SYMBOL(isHdmiHdrSupported);
+
+bool isHdmiNative420Supported(void)
+{
+	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3;
+}
+EXPORT_SYMBOL(isHdmiNative420Supported);
 
 static DEFINE_MUTEX(hdmi_edid_lock);
 static const struct drm_edid *real_edid;
@@ -1316,6 +2173,8 @@ const struct drm_edid *ps5_hdmi_get_edid(struct drm_connector *connector)
 	return NULL;
 }
 EXPORT_SYMBOL_GPL(ps5_hdmi_get_edid);
+static u8 last_edid[ICC_MSG_MAX_SIZE - sizeof(struct icc_msg) - 4];
+static u16 last_edid_size;
 
 static void fix_edid(u8 *edid)
 {
@@ -1342,6 +2201,15 @@ void hdmi_set_hotplug_handler(void (*handler)(void *data), void *data)
 }
 EXPORT_SYMBOL(hdmi_set_hotplug_handler);
 
+/* amdgpu detects the sink again and userspace re-probes its modes. */
+static void hdmi_request_hotplug(void)
+{
+	mutex_lock(&hotplug_lock);
+	if (hotplug_handler)
+		hotplug_handler(hotplug_data);
+	mutex_unlock(&hotplug_lock);
+}
+
 static DEFINE_MUTEX(cec_lock);
 static void (*cec_handler)(void *data, const struct icc_msg *msg);
 static void *cec_data;
@@ -1356,36 +2224,129 @@ void hdmi_set_cec_handler(void (*handler)(void *data, const struct icc_msg *msg)
 }
 EXPORT_SYMBOL(hdmi_set_cec_handler);
 
+/* Log the notification header and a bounded payload. */
+static void hdmi_log_notification(const struct icc_msg *msg)
+{
+	unsigned int len = 4 + (msg->data[2] | msg->data[3] << 8);
+
+	len = min_t(unsigned int, len, msg->length - sizeof(*msg));
+	if (msg->data[1] != 0x02)
+		pr_debug("notification %*ph\n", min(len, 48U), msg->data);
+}
+
 void hdmi_notification_handler(struct icc_msg *msg)
 {
-	const struct drm_edid *edid, *old;
-	u16 length;
-
-	if (msg->length < sizeof(*msg) + 4 || msg->length > ICC_MSG_MAX_SIZE)
+	if (msg->length < sizeof(*msg) + 4 || msg->length > ICC_MSG_MAX_SIZE) {
+		pr_warn_ratelimited("short or oversized HDMI notification\n");
 		return;
-	if (msg->data[1] != 0x02)
-		goto notify_cec;
-	length = get_unaligned_le16(msg->data + 2);
-	if (length < EDID_LENGTH || length > msg->length - sizeof(*msg) - 4)
-		return;
-	fix_edid(msg->data + 4);
-	edid = drm_edid_alloc(msg->data + 4, length);
-	if (!edid)
-		return;
-	scoped_guard(mutex, &hdmi_edid_lock) {
-		old = real_edid;
-		real_edid = edid;
 	}
-	drm_edid_free(old);
-	pr_info("got real HDMI EDID\n");
-	sceHdmiOutputMode();
+	hdmi_log_notification(msg);
+	if (msg->data[1] == 0x01) {
+		mutex_lock(&frl_state_lock);
+		frl_sink_generation++;
+		memset(&frl_failures, 0, sizeof(frl_failures));
+		frl_failed = false;
+		frl_edid_valid = false;
+		WRITE_ONCE(sink_allm, false);
+		allm_reset_locked();
+		mutex_unlock(&frl_state_lock);
+		last_edid_size = 0;
+		WRITE_ONCE(hdcp_abort_until, jiffies);
+	}
 
-	mutex_lock(&hotplug_lock);
-	if (hotplug_handler)
-		hotplug_handler(hotplug_data);
-	mutex_unlock(&hotplug_lock);
+	/* Event 4: HDCP failed after the start and the IC muted the video. */
+	if (msg->data[1] == 0x04 && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 &&
+	    time_before(jiffies, READ_ONCE(hdcp_abort_until))) {
+		int ret = stopHdcpHw();
 
-notify_cec:
+		sceHdmiDeviceSetVideoMute(0);
+		sceHdmiSetAudioMute(0);
+		pr_info("HDCP failed (event 4): stopped HDCP (%d) and unmuted\n", ret);
+	}
+
+	if (msg->data[1] == 0x02) {
+		u16 size = get_unaligned_le16(msg->data + 2);
+		const struct drm_edid *edid = NULL;
+		u8 byte0 = 0, frl_rate = 0, rate_max, max_frl = 0, dsc_frl = 0;
+		bool same, ycbcr422 = false, ycbcr444 = false, allm_cap = false;
+		char vendor[4] = "";
+		u16 product = 0;
+		u32 crc = 0;
+		u8 y420_modes[256] = {};
+
+		if (size < EDID_LENGTH || size > msg->length - sizeof(*msg) - 4) {
+			pr_warn("bad EDID size %u\n", size);
+		} else {
+			/* Byte 0: HDCP 2.2 in bit 0, trained FRL rate in bits 3:1. */
+			byte0 = msg->data[4];
+			frl_rate = (byte0 >> 1) & 7;
+			fix_edid(&msg->data[4]);
+			edid = drm_edid_alloc(&msg->data[4], size);
+			crc = crc32_le(~0, &msg->data[4], size);
+			ycbcr422 = edid_cta_ycbcr422(&msg->data[4], size);
+			ycbcr444 = edid_cta_ycbcr444(&msg->data[4], size);
+			edid_cta_y420(&msg->data[4], size, y420_modes);
+			allm_cap = edid_hf_allm(&msg->data[4], size);
+			edid_hf_frl(&msg->data[4], size, &max_frl, &dsc_frl);
+			edid_vendor(&msg->data[4], vendor, &product);
+		}
+		/* A new rate changes the modes, so it needs the hotplug path. */
+		same = edid && size == last_edid_size &&
+		       frl_rate == READ_ONCE(frl_trained_rate) &&
+		       !memcmp(last_edid, &msg->data[4], size);
+
+		/* The IC checks the sink again on every plug; keep its best rate. */
+		if (!edid) {
+			frl_rate = 0;
+			ycbcr422 = false;
+			ycbcr444 = false;
+			allm_cap = false;
+		}
+		mutex_lock(&frl_state_lock);
+		if (!edid || !frl_edid_valid || crc != frl_edid_crc) {
+			frl_sink_generation++;
+			memset(&frl_failures, 0, sizeof(frl_failures));
+			allm_reset_locked();
+			frl_failed = false;
+			WRITE_ONCE(frl_rate_max, frl_rate);
+		} else if (frl_rate > frl_rate_max) {
+			WRITE_ONCE(frl_rate_max, frl_rate);
+		}
+		frl_edid_valid = edid;
+		frl_edid_crc = crc;
+		rate_max = frl_rate_max;
+		memcpy(sink_y420_modes, y420_modes, sizeof(sink_y420_modes));
+		WRITE_ONCE(sink_cta_422, ycbcr422);
+		WRITE_ONCE(sink_cta_444, ycbcr444);
+		WRITE_ONCE(sink_allm, allm_cap);
+		WRITE_ONCE(frl_trained_rate, frl_rate);
+		mutex_unlock(&frl_state_lock);
+		WRITE_ONCE(frl_decision_logged, -1);
+
+		last_edid_size = edid && size <= sizeof(last_edid) ? size : 0;
+		memcpy(last_edid, &msg->data[4], last_edid_size);
+		mutex_lock(&hdmi_edid_lock);
+		swap(real_edid, edid);
+		mutex_unlock(&hdmi_edid_lock);
+		if (real_edid) {
+			pr_info("got real HDMI EDID, FRL rate %u\n", frl_rate);
+			pr_debug("EDID notification: %u bytes, byte0 %02x (HDCP 2.2 %u, FRL rate %u, %u on this connection), %s %04x crc %08x, EDID FRL rate %u DSC %u, 4:2:2 %s\n",
+				 size, byte0, byte0 & 1, frl_rate, rate_max, vendor, product,
+				 crc, max_frl, dsc_frl, ycbcr422 ? "yes" : "no");
+		}
+		drm_edid_free(edid);
+		sceHdmiOutputMode();
+
+		/* An HDCP abort mutes video without changing the sink. */
+		if (same && time_before(jiffies, READ_ONCE(hdcp_abort_until))) {
+			WRITE_ONCE(hdcp_abort_until, jiffies);
+			pr_info("HDCP failed, unmuting video\n");
+			sceHdmiDeviceSetVideoMute(0);
+		} else {
+			hdmi_request_hotplug();
+		}
+	}
+
 	mutex_lock(&cec_lock);
 	if (cec_handler)
 		cec_handler(cec_data, msg);
