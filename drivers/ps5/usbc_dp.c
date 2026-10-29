@@ -22,11 +22,12 @@
 /* Prepare the FAT port before attachment can negotiate DP and assert HPD.
  * AMDGPU calls this policy only after selecting a unique USB-C/HDMI route;
  * real HPD and DRM detection/modesetting still control the video stream.
- * enable=0 keeps the port controller policy untouched for diagnostics.
+ * Off by default: reprogramming the controller re-attaches the port, which
+ * resets any USB device on it, such as a boot drive. enable=1 opts in.
  */
-static bool enable = true;
+static bool enable;
 module_param(enable, bool, 0444);
-MODULE_PARM_DESC(enable, "Prepare FAT USB-C DP policy automatically: Sony/Genesys RAM allowlist and NORMAL mode (default: on; 0 leaves policy unchanged)");
+MODULE_PARM_DESC(enable, "Prepare FAT USB-C DP policy: Sony/Genesys RAM allowlist and NORMAL mode (default: off; enabling it resets any USB device on the port)");
 
 static unsigned int dp_lanes = 4;
 module_param(dp_lanes, uint, 0444);
