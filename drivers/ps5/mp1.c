@@ -4,6 +4,7 @@
 
 #include <linux/module.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/delay.h>
 #include <linux/smp.h>
 #include <linux/uaccess.h>
@@ -57,6 +58,8 @@ struct mp1_query {
 
 #define PPSMC_MSG_GetSmuVersion				0x02
 #define PPSMC_MSG_QueryCorePstate			0x0C
+#define PPSMC_MSG_RequestGfxclk				0x0E
+#define PPSMC_MSG_QueryGfxclk				0x0F
 #define PPSMC_MSG_QueryVddcrSocClock			0x11
 #define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressHigh	0x16
 #define PPSMC_MSG_ConfigureS3PwrOffRegisterAddressLow	0x17
@@ -451,6 +454,32 @@ static void pcirc_smn_write(u32 reg, u32 val)
 	}
 }
 
+/* init, amdgpu, gpufreq, sleep and ioctls all send: one at a time. */
+static DEFINE_MUTEX(mp1_mbox_mutex);
+#define MP1_LOCK_POLLS	200000	/* 2 s at 10 us */
+
+/*
+ * Sleep entry sends with IRQs off (icc_power_suspend): poll for the lock
+ * there instead of sleeping, and send anyway after 2 s. NULL if not taken.
+ */
+static struct mutex *mp1_mbox_lock(void)
+{
+	int i;
+
+	if (!irqs_disabled()) {
+		mutex_lock(&mp1_mbox_mutex);
+		return &mp1_mbox_mutex;
+	}
+	for (i = 0; i < MP1_LOCK_POLLS; i++) {
+		if (mutex_trylock(&mp1_mbox_mutex))
+			return &mp1_mbox_mutex;
+		udelay(10);
+	}
+	return NULL;
+}
+
+DEFINE_FREE(mp1_mbox_unlock, struct mutex *, if (_T) mutex_unlock(_T))
+
 static int mp1fw_waitmsg(u32 reg, u8 msgid)
 {
         int timeout = 0;
@@ -472,6 +501,8 @@ static int mp1fw_waitmsg(u32 reg, u8 msgid)
 
 static int mp1fw_sendmsg(struct mp1_msg *msg, u8 msgid)
 {
+	struct mutex *lock __free(mp1_mbox_unlock) = mp1_mbox_lock();
+
 	if (mp1fw_waitmsg(MP1_C2PMSG_90, msgid)) {
 		pr_err("[MP1ERROR] : %s: Error : busy msgid=0x%X, arg=0x%08X\n", __func__, msgid, msg->arg);
 		return -EBUSY;
@@ -503,6 +534,8 @@ static int mp1fw_sendmsg(struct mp1_msg *msg, u8 msgid)
 
 static int mp1fw_test_sendmsg(struct mp1_msg *msg, uint8_t msgid)
 {
+	guard(mutex)(&mp1_mbox_mutex);
+
 	if (mp1fw_waitmsg(MP1_C2PMSG_96, msgid)) {
 		printk("[MP1ERROR] : %s: Error : busy msgid=0x%X, arg=0x%08X\n", __func__, msgid, msg->arg);
 		return -EBUSY;
@@ -675,7 +708,7 @@ static void mp1_set_bapm_param_set_all(const struct bapm_param_set *set)
 	}
 }
 
-static void mp1_viola_enable_wgps(void)
+void mp1_viola_enable_wgps(void)
 {
 	struct mp1_msg msg = {};
 	u32 before;
@@ -688,8 +721,10 @@ static void mp1_viola_enable_wgps(void)
 	}
 
 	before = msg.resp_val;
-	if (before == PS5PRO_ACTIVE_WGP_COUNT)
+	if (before == PS5PRO_ACTIVE_WGP_COUNT) {
+		pr_info("Viola: %u WGPs active\n", before);
 		return;
+	}
 
 	memset(&msg, 0, sizeof(msg));
 	msg.arg = PS5PRO_ACTIVE_WGP_COUNT;
@@ -700,6 +735,27 @@ static void mp1_viola_enable_wgps(void)
 	else
 		pr_info("Viola: enabled %u WGPs (was %u)\n",
 			PS5PRO_ACTIVE_WGP_COUNT, before);
+}
+EXPORT_SYMBOL(mp1_viola_enable_wgps);
+
+int ps5_mp1_query_gfxclk(u32 *mhz)
+{
+	struct mp1_msg msg = {};
+	int ret;
+
+	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_QueryGfxclk);
+	if (!ret)
+		*mhz = msg.resp_val;
+	return ret;
+}
+EXPORT_SYMBOL(ps5_mp1_query_gfxclk);
+
+/* -EINVAL if the SMU rejects it. */
+int ps5_mp1_request_gfxclk(u32 mhz)
+{
+	struct mp1_msg msg = { .arg = mhz };
+
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_RequestGfxclk);
 }
 
 static long mp1_query(unsigned long arg, u8 msgid)
@@ -736,8 +792,6 @@ void ps5_mp1_viola_init(void)
 	if (mp1_viola)
 		return;
 	mp1_viola = true;
-
-	mp1_viola_enable_wgps();
 
 	pr_info("Set BAPM params (Viola)\n");
 	mp1_set_bapm_param_set_all(mp1_viola_bapm_param_set());

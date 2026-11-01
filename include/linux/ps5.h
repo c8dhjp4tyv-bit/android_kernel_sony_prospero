@@ -8,7 +8,9 @@
 #include <drm/drm_modes.h>
 #include <linux/notifier.h>
 
+struct device;
 struct drm_connector;
+struct platform_device;
 struct drm_edid;
 
 struct drm_display_info;
@@ -211,8 +213,22 @@ void hdmi_set_cec_handler(void (*handler)(void *data, const struct icc_msg *msg)
 void mp1_set_pm1_addr(u64 addr);
 int mp1_set_sleep_entry(void);
 void ps5_mp1_viola_init(void);
-int ps5_icc_thermal_read(u8 index, int *millidegrees);
-void ps5_thermal_viola_init(void);
+void mp1_viola_enable_wgps(void);
+int ps5_mp1_query_gfxclk(u32 *mhz);
+int ps5_mp1_request_gfxclk(u32 mhz);
+
+/* PS5 Pro GPU (Viola); Sony's kernel matches both IDs. */
+static inline bool ps5_is_viola(u16 device)
+{
+	return device == 0x13da || device == 0x13dc;
+}
+
+int ps5_soc_temp(int *millidegrees);
+
+/* GPU busy time so far, ns. */
+typedef u64 (*ps5_gpu_busy_ns_t)(struct device *gpu);
+struct platform_device *ps5_gpufreq_register(struct device *gpu,
+					     ps5_gpu_busy_ns_t busy_ns);
 
 u64 svm_execute_guest(void *guest_func, u64 a0, u64 a1, u64 a2, u64 a3);
 

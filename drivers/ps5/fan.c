@@ -4,6 +4,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/err.h>
+#include <linux/pci.h>
 #include <linux/unaligned.h>
 #include <linux/ps5.h>
 #include <linux/io.h>
@@ -307,6 +308,11 @@ static inline unsigned int ps5_duty_to_pwm(unsigned int duty)
 #define PS5_PWM_MANUAL 1
 #define PS5_PWM_AUTO 2
 
+/* ICC sensor per temp channel: fan zones 0-3, then sensor 18. */
+static const u8 ps5_fan_temp_sensor[] = { 0, 1, 2, 3, 18 };
+#define PS5_TEMP_CHANNELS ARRAY_SIZE(ps5_fan_temp_sensor)
+#define PS5_SENSOR18_CHANNEL PS5_ZONE_COUNT
+
 struct ps5_fan_data {
 	struct device *dev;
 
@@ -316,8 +322,8 @@ struct ps5_fan_data {
 	struct ps5_fan_curve default_curve;
 	u8 original[PS5_SERVO_SIZE];
 	u8 backup[PS5_SERVO_SIZE];
-	int temp[4];
-	int temp_error[4];
+	int temp[PS5_TEMP_CHANNELS];
+	int temp_error[PS5_TEMP_CHANNELS];
 	int filtered_temp;
 	unsigned int enable;
 	unsigned int manual_pwm;
@@ -328,6 +334,7 @@ struct ps5_fan_data {
 	bool fault;
 	bool emergency;
 	bool suspended;
+	bool has_sensor18;
 };
 
 static int ps5_fan_message(u8 service, u16 type, u16 length,
@@ -442,6 +449,45 @@ static void ps5_fan_prepare_backup(struct ps5_fan_data *data)
 	put_unaligned_le16(0, data->backup + 0x583);
 }
 
+static bool ps5_fan_on_viola(void)
+{
+	struct pci_dev *pdev = NULL;
+
+	while ((pdev = pci_get_device(PCI_VENDOR_ID_ATI, PCI_ANY_ID, pdev))) {
+		if (ps5_is_viola(pdev->device)) {
+			pci_dev_put(pdev);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * The PS5 Pro hands over with the MainSoC zone in manual mode. Nothing else
+ * drives the fan, so return it to firmware auto.
+ */
+static int ps5_fan_reclaim_mainsoc(struct ps5_fan_data *data, u8 mode)
+{
+	u8 request[4] = { PS5_ZONE_MAINSOC };
+	u8 reply[4];
+	int ret;
+
+	dev_info(data->dev,
+		 "MainSoC fan zone left in mode %u, returning it to auto\n",
+		 mode);
+	data->wire_mode = -1;
+	ret = ps5_fan_set_mode(data, PS5_FAN_MODE_AUTO);
+	if (!ret)
+		ret = ps5_fan_message(0xa, 3, 0x20, request, sizeof(request),
+				      reply, sizeof(reply));
+	if (!ret && reply[2] != PS5_FAN_MODE_AUTO)
+		ret = -EBUSY;
+	if (ret)
+		dev_err(data->dev,
+			"cannot return MainSoC fan zone to auto: %d\n", ret);
+	return ret;
+}
+
 static int ps5_fan_snapshot(struct ps5_fan_data *data)
 {
 	u8 *reply = kzalloc(PS5_SERVO_SIZE + 4, GFP_KERNEL);
@@ -460,7 +506,11 @@ static int ps5_fan_snapshot(struct ps5_fan_data *data)
 		request[0] = zone;
 		ret = ps5_fan_message(0xa, 3, 0x20, request, sizeof(request),
 				      mode, sizeof(mode));
-		if (!ret && mode[2] != PS5_FAN_MODE_AUTO)
+		if (ret || mode[2] == PS5_FAN_MODE_AUTO)
+			continue;
+		if (zone == PS5_ZONE_MAINSOC && ps5_fan_on_viola())
+			ret = ps5_fan_reclaim_mainsoc(data, mode[2]);
+		else
 			ret = -EBUSY;
 	}
 	return ret;
@@ -553,9 +603,12 @@ static umode_t ps5_fan_hwmon_visible(const void *drvdata,
 				     enum hwmon_sensor_types type, u32 attr,
 				     int channel)
 {
+	const struct ps5_fan_data *data = drvdata;
+
 	if (type == hwmon_pwm)
 		return 0644;
-	if (type == hwmon_temp)
+	if (type == hwmon_temp &&
+	    (channel != PS5_SENSOR18_CHANNEL || data->has_sensor18))
 		return 0444;
 	return 0;
 }
@@ -575,7 +628,8 @@ static int ps5_fan_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 		if (!ret)
 			*value = ps5_duty_to_pwm(duty);
 	} else if (type == hwmon_temp && attr == hwmon_temp_input) {
-		ret = ps5_fan_read_temp(channel, &data->temp[channel]);
+		ret = ps5_fan_read_temp(ps5_fan_temp_sensor[channel],
+					&data->temp[channel]);
 		data->temp_error[channel] = ret;
 		if (!ret)
 			*value = data->temp[channel];
@@ -593,7 +647,7 @@ static int ps5_fan_hwmon_read_string(struct device *dev,
 				     int channel, const char **value)
 {
 	static const char *const labels[] = { "MainSoC", "Local1", "Local2",
-					      "Local3" };
+					      "Local3", "Local4" };
 
 	if (type != hwmon_temp || attr != hwmon_temp_label)
 		return -EOPNOTSUPP;
@@ -661,6 +715,7 @@ static const struct hwmon_ops ps5_fan_hwmon_ops = {
 static const struct hwmon_channel_info *const ps5_fan_hwmon_channels[] = {
 	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
 	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
+			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT),
@@ -826,6 +881,8 @@ static int ps5_fan_hwmon_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret,
 				     "MainSoC temperature unavailable\n");
+	data->has_sensor18 =
+		!ps5_fan_read_temp(18, &data->temp[PS5_SENSOR18_CHANNEL]);
 	ret = ps5_fan_snapshot(data);
 	if (ret)
 		return ret;
