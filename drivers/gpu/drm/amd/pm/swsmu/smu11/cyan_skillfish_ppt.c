@@ -600,12 +600,18 @@ static const struct pptable_funcs cyan_skillfish_ppt_funcs = {
 };
 
 #ifdef CONFIG_X86_PS5
+/*
+ * Viola firmware has no SMU metrics table. Read the gfx clock from the SMU
+ * (QueryGfxclk) and the GPU temperature from Tctl.
+ */
 static int ps5_get_gfxclk(struct smu_context *smu, uint32_t *mhz)
 {
+	return ps5_mp1_query_gfxclk(mhz);
 }
 
 static int ps5_get_gpu_temp(struct smu_context *smu, int *millidegrees)
 {
+	return ps5_soc_temp(millidegrees);
 }
 
 static int ps5_read_sensor(struct smu_context *smu,
@@ -631,6 +637,9 @@ static int ps5_read_sensor(struct smu_context *smu,
 		if (ret)
 			return ret;
 		*value = temp;
+		break;
+	case AMDGPU_PP_SENSOR_GPU_LOAD:
+		*value = amdgpu_fence_ps5_busy_percent(smu->adev);
 		break;
 	default:
 		return -EOPNOTSUPP;

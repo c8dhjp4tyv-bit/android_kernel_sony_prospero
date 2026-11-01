@@ -277,7 +277,10 @@ extern int amdgpu_user_queue;
 extern uint amdgpu_hdmi_hpd_debounce_delay_ms;
 
 #ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+extern int amdgpu_force_1080p;
 #endif
+
 #define AMDGPU_VM_MAX_NUM_CTX			4096
 #define AMDGPU_SG_THRESHOLD			(256*1024*1024)
 #define AMDGPU_WAIT_IDLE_TIMEOUT_IN_MS	        3000
@@ -1330,6 +1333,16 @@ struct amdgpu_device {
 #ifdef CONFIG_X86_PS5
 	/* PS5 Pro loaded its own GFX/SDMA firmware, amdgpu/viola_*.bin */
 	bool                            ps5_viola_fw;
+	/* ps5-gpufreq: gfx/compute busy time */
+	spinlock_t			ps5_busy_lock;
+	unsigned int			ps5_busy_sources;
+	ktime_t				ps5_busy_since;
+	u64				ps5_busy_ns;
+	u64				ps5_slot;	/* last 100 ms boundary */
+	u64				ps5_slot_busy[6];	/* busy time at last 6 boundaries */
+	struct hrtimer			ps5_kfd_timer;	/* KFD GUI_ACTIVE sampling */
+	bool				ps5_kfd_busy;
+	struct platform_device		*ps5_gpufreq;
 #endif
 	/* KFD
 	 * Must be last --ends in a flexible-array member.
@@ -1357,6 +1370,8 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
 static inline bool amdgpu_is_viola(struct amdgpu_device *adev)
 {
 #ifdef CONFIG_X86_PS5
+	return adev->asic_type == CHIP_CYAN_SKILLFISH &&
+	       ps5_is_viola(adev->pdev->device);
 #else
 	return false;
 #endif

@@ -7602,6 +7602,12 @@ static int gfx_v10_0_hw_init(struct amdgpu_ip_block *ip_block)
 	if (r)
 		return r;
 
+#ifdef CONFIG_X86_PS5
+	/* PS5 Pro: WGPs can only be enabled once the RLC runs. */
+	if (amdgpu_ps5_viola_fw(adev))
+		mp1_viola_enable_wgps();
+#endif
+
 	if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 3, 0))
 		gfx_v10_3_program_pbb_mode(adev);
 
