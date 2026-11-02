@@ -25,20 +25,20 @@ static int extended_modes = 1;
 module_param(extended_modes, int, 0444);
 MODULE_PARM_DESC(extended_modes, "Extended modes (0 = disabled, 1 = enabled (default), 2 = enabled and preferred)");
 
-static bool frl_4k120;
+static bool frl_4k120 = true;
 module_param(frl_4k120, bool, 0644);
-MODULE_PARM_DESC(frl_4k120, "Enable experimental native FRL on FLAVA3, including 4K100/120 (default off)");
+MODULE_PARM_DESC(frl_4k120, "Native FRL on FLAVA3, including 4K100/120 (default on; 0 = disable)");
 
-static unsigned int frl_yuv420;
+static unsigned int frl_yuv420 = 1;
 module_param(frl_yuv420, uint, 0644);
-MODULE_PARM_DESC(frl_yuv420, "Experimental native FRL 4:2:0: 0 = disabled (default), 1 = fallback, 2 = prefer when the mode permits it");
+MODULE_PARM_DESC(frl_yuv420, "Native FRL 4:2:0: 0 = disabled, 1 = fallback (default), 2 = prefer when the mode permits it");
 
-static bool frl_recovery;
+static bool frl_recovery = true;
 module_param(frl_recovery, bool, 0644);
-MODULE_PARM_DESC(frl_recovery, "Experimental bounded format/depth recovery after a native FRL failure (default off)");
+MODULE_PARM_DESC(frl_recovery, "Bounded HDMI recovery after a native FRL failure (default on; 0 = disable candidate retries)");
 
 /* ALLM policy; the "allm" parameter is defined with its setter below. */
-static unsigned int allm;
+static unsigned int allm = 1;
 
 /*
  * TMDS AVI content signalling. Clear IT content and content type when ALLM
@@ -164,6 +164,7 @@ static bool frl_edid_valid;
 static u32 frl_edid_crc;
 static unsigned int frl_sink_generation;
 static bool frl_failed;
+static bool frl_cleanup_failed;
 static u8 frl_rate_max;
 module_param_named(frl_rate_max, frl_rate_max, byte, 0444);
 MODULE_PARM_DESC(frl_rate_max, "Highest FRL rate the IC reported for the current connection (read only)");
@@ -190,6 +191,7 @@ static int frl_decision_logged = -1;
 /* Defined in frl-native.inc; also serializes TMDS setups and live ALLM updates. */
 static struct mutex frl_setup_lock;
 static int frl_send_hdcp_mode(u8 value);
+static int frl_cleanup(void);
 static bool frl_plan_valid(const struct ps5_hdmi_plan *plan);
 static bool frl_mode_config(const struct drm_display_mode *mode, unsigned int max_bpc,
 			    struct ps5_hdmi_frl_config *config);
@@ -218,6 +220,70 @@ static unsigned int frl_get_sink_generation(void)
 	mutex_unlock(&frl_state_lock);
 	return generation;
 }
+
+u32 ps5_hdmi_connection_generation(void)
+{
+	return frl_get_sink_generation();
+}
+EXPORT_SYMBOL(ps5_hdmi_connection_generation);
+
+static bool frl_output_safe(void)
+{
+	bool safe;
+
+	mutex_lock(&frl_state_lock);
+	safe = !frl_cleanup_failed;
+	mutex_unlock(&frl_state_lock);
+	return safe;
+}
+
+static struct ps5_hdmi_recovery_status recovery_status;
+static atomic64_t recovery_request_id = ATOMIC64_INIT(0);
+
+u64 ps5_hdmi_recovery_next_request(void)
+{
+	return atomic64_inc_return(&recovery_request_id);
+}
+EXPORT_SYMBOL(ps5_hdmi_recovery_next_request);
+
+void ps5_hdmi_recovery_report(const struct ps5_hdmi_recovery_status *status)
+{
+	mutex_lock(&frl_state_lock);
+	if (status->generation == frl_sink_generation &&
+	    (status->request > recovery_status.request ||
+	     (status->request == recovery_status.request &&
+	      status->revision > recovery_status.revision)))
+		recovery_status = *status;
+	mutex_unlock(&frl_state_lock);
+}
+EXPORT_SYMBOL(ps5_hdmi_recovery_report);
+
+static int recovery_status_get(char *buf, const struct kernel_param *kp)
+{
+	struct ps5_hdmi_recovery_status status;
+
+	mutex_lock(&frl_state_lock);
+	status = recovery_status;
+	if (!frl_edid_valid || status.generation != frl_sink_generation)
+		strscpy(status.state, "disconnected", sizeof(status.state));
+	mutex_unlock(&frl_state_lock);
+	return scnprintf(buf, PAGE_SIZE,
+		"request=%llu state=%s attempts=%u error=%d requested=%ux%u@%u.%03u actual=%ux%u@%u.%03u transport=%s format=%u bpc=%u hdr=%u\n",
+		status.request, status.state[0] ? status.state : "idle",
+		status.attempts, status.error,
+		status.requested_width, status.requested_height,
+		status.requested_millihz / 1000, status.requested_millihz % 1000,
+		status.actual_width, status.actual_height,
+		status.actual_millihz / 1000, status.actual_millihz % 1000,
+		status.actual_width ? status.frl ? "FRL" : "TMDS" : "none",
+		status.format, status.bpc, status.hdr);
+}
+
+static const struct kernel_param_ops recovery_status_ops = {
+	.get = recovery_status_get,
+};
+module_param_cb(recovery_status, &recovery_status_ops, NULL, 0444);
+MODULE_PARM_DESC(recovery_status, "Last HDMI request, output and bounded recovery result (read only)");
 
 static void frl_mark_failed(unsigned int generation)
 {
@@ -752,23 +818,6 @@ void hdmiSystemResume(void)
 }
 EXPORT_SYMBOL(hdmiSystemResume);
 
-static void sceDisableEncode(void)
-{
-	i2c_init(4);
-	i2c_mask(0x705f, 0x80, 0x80);
-	i2c_cmd_5_3(0x00);
-	i2c_mask(0x7021, 0x00, 0xf0);
-	i2c_cmd_2_1(0x7a88, 0xff);
-	i2c_waitclear(0x7a84, 0x01);
-	i2c_cmd_2_1(0x740a, 0xff);
-	i2c_waitclear(0x740a, 0xff);
-	i2c_mask(0x7419, 0x05, 0x07);
-	i2c_mask(0x7a8b, 0x00, 0x07);
-	i2c_delay(100);
-	i2c_exec();
-	WRITE_ONCE(hdcp_abort_until, jiffies);
-}
-
 static int initIsrForFlava3(void)
 {
 	i2c_init(0);
@@ -829,7 +878,7 @@ static int initDpForFlava3(unsigned int delay_ms)
 	return i2c_exec();
 }
 
-static void configVSyncSettingFlava3(void)
+static int configVSyncSettingFlava3(void)
 {
 	i2c_init(1);
 	i2c_begin_block();
@@ -839,7 +888,7 @@ static void configVSyncSettingFlava3(void)
 	i2c_write(0x6c07, 0x00);
 	i2c_write_data(0x7214, (u8[]){0x00, 0x00}, 2);
 	i2c_end_block();
-	i2c_exec();
+	return i2c_exec();
 }
 
 static int configParamFlava3Pre(void)
@@ -1661,33 +1710,33 @@ static const struct kernel_param_ops allm_ops = {
 	.get = param_get_uint,
 };
 module_param_cb(allm, &allm_ops, &allm, 0644);
-MODULE_PARM_DESC(allm, "Experimental ALLM on FLAVA3 for sinks that support it: 0 = off (default), 1 = while the content type is Game, 2 = always; applies to the running output");
+MODULE_PARM_DESC(allm, "ALLM on FLAVA3 for supporting sinks: 0 = off, 1 = while the content type is Game (default), 2 = always; applies to the running output");
 
-void sceHdmiInitVideoConfig(void)
+int sceHdmiInitVideoConfig(void)
 {
 	int mode = READ_ONCE(hdcp_mode);
+	int ret = 0;
 
 	mutex_lock(&frl_setup_lock);
 	allm_reset();
-	/* As in the FRL setup, 5/1 comes first and applies at the next start. */
-	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3 && mode >= 0 && frl_send_hdcp_mode(mode))
-		pr_warn("5/1=%02x failed\n", mode);
-	stopHdcpHw();
 	if (hdmi_ic_type == HDMI_IC_TYPE_FLAVA3) {
-		sceDisableEncode();
-		if (READ_ONCE(frl_output_active)) {
-			if (frl_scdc_write_stopped(0x31, 0x00))
-				pr_err("failed to clear sink FRL rate during modeset\n");
-			else
-				WRITE_ONCE(frl_output_active, false);
-		}
-		initIsrForFlava3();
-		initDpForFlava3(2);
-		configVSyncSettingFlava3();
+		/* As in the FRL setup, 5/1 comes first and applies at the next start. */
+		if (mode >= 0 && mode <= 3 && frl_send_hdcp_mode(mode))
+			pr_warn("5/1=%02x failed\n", mode);
+		/* A failed cleanup only blocks FRL; TMDS setup continues as before. */
+		if (frl_cleanup())
+			pr_warn("encoder cleanup failed; native FRL withheld\n");
+		ret = initIsrForFlava3();
+		ret = initDpForFlava3(2) ?: ret;
+		ret = configVSyncSettingFlava3() ?: ret;
+		if (ret)
+			pr_warn("video init failed: %d\n", ret);
 	} else {
+		stopHdcpHw();
 		initVerde();
 	}
 	mutex_unlock(&frl_setup_lock);
+	return ret;
 }
 EXPORT_SYMBOL(sceHdmiInitVideoConfig);
 
@@ -1981,11 +2030,12 @@ static bool frl_config_allowed(const struct ps5_hdmi_frl_config *config,
 }
 
 enum ps5_hdmi_plan_status
-ps5_hdmi_select_plan(const struct drm_display_mode *mode,
-		     const struct drm_display_info *info, unsigned int max_bpc,
-		     const struct hdmi_drm_infoframe *metadata, bool bt2020,
-		     u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
-		     bool limited, bool y420_allowed, struct ps5_hdmi_plan *plan)
+ps5_hdmi_select_plan_filtered(const struct drm_display_mode *mode,
+			      const struct drm_display_info *info, unsigned int max_bpc,
+			      const struct hdmi_drm_infoframe *metadata, bool bt2020,
+			      u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
+			      bool limited, bool y420_allowed, u16 rejected,
+			      struct ps5_hdmi_plan *plan)
 {
 	unsigned int yuv420 = READ_ONCE(frl_yuv420);
 	struct ps5_hdmi_plan candidate;
@@ -2036,7 +2086,8 @@ ps5_hdmi_select_plan(const struct drm_display_mode *mode,
 	if (READ_ONCE(frl_recovery))
 		caps.failed_candidates = frl_failure_mask(&frl_failures, mode,
 							  metadata, bt2020, limited);
-	in.failed = frl_failed;
+	caps.failed_candidates |= rejected;
+	in.failed = frl_failed || frl_cleanup_failed;
 	in.rate = frl_trained_rate;
 	in.rate_max = frl_rate_max;
 	caps.formats = BIT(PS5_HDMI_RGB);
@@ -2079,6 +2130,19 @@ ps5_hdmi_select_plan(const struct drm_display_mode *mode,
 		return PS5_HDMI_PLAN_STALE;
 	*plan = candidate;
 	return PS5_HDMI_PLAN_OK;
+}
+EXPORT_SYMBOL(ps5_hdmi_select_plan_filtered);
+
+enum ps5_hdmi_plan_status
+ps5_hdmi_select_plan(const struct drm_display_mode *mode,
+		     const struct drm_display_info *info, unsigned int max_bpc,
+		     const struct hdmi_drm_infoframe *metadata, bool bt2020,
+		     u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
+		     bool limited, bool y420_allowed, struct ps5_hdmi_plan *plan)
+{
+	return ps5_hdmi_select_plan_filtered(mode, info, max_bpc, metadata, bt2020,
+					     dp_capacity_kbps, edid_crc, preferred_format, limited,
+					     y420_allowed, 0, plan);
 }
 EXPORT_SYMBOL(ps5_hdmi_select_plan);
 

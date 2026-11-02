@@ -32,7 +32,15 @@ static int frl_query(const u8 *body, size_t len, u8 *reply, size_t reply_len)
 }
 
 #define FRL_SEND(name) frl_query(msg_##name, sizeof(msg_##name), NULL, 0)
-#define FRL_STEP(expr) do { ret = (expr); if (ret) goto fail; } while (0)
+#define FRL_STEP(expr) do { \
+	if (generation != frl_get_sink_generation()) { \
+		ret = -ENODEV; \
+		goto fail; \
+	} \
+	ret = (expr); \
+	if (ret) \
+		goto fail; \
+} while (0)
 
 static int frl_stop_hdcp(void)
 {
@@ -153,7 +161,7 @@ static int frl_cleanup(void)
 	ret = FRL_SEND(disable_encode);
 	if (!first)
 		first = ret;
-	if (READ_ONCE(frl_output_active)) {
+	if (!ret && READ_ONCE(frl_output_active)) {
 		ret = frl_scdc_write_stopped(0x31, 0);
 		if (!ret)
 			WRITE_ONCE(frl_output_active, false);
@@ -161,6 +169,9 @@ static int frl_cleanup(void)
 			first = ret;
 	}
 	WRITE_ONCE(hdcp_abort_until, jiffies);
+	mutex_lock(&frl_state_lock);
+	frl_cleanup_failed = first != 0;
+	mutex_unlock(&frl_state_lock);
 	return first;
 }
 
@@ -247,6 +258,17 @@ static int frl_set_video_sequence(const struct ps5_hdmi_frl_config *config, bool
 	return i2c_exec();
 }
 
+static int frl_upload_hdr(u8 data[], size_t len, unsigned int generation)
+{
+	i2c_init(1);
+	i2c_write_data(0x7e40, data, len);
+	if (generation != frl_get_sink_generation()) {
+		mutex_unlock(&i2c_lock);
+		return -ENODEV;
+	}
+	return i2c_exec();
+}
+
 int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 {
 	const struct drm_display_mode *mode = &plan->mode;
@@ -258,13 +280,17 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 	struct hdmi_drm_infoframe sdr;
 	unsigned int verify_ms = plan->verify_ms, generation = plan->generation;
 	bool allm;
-	int ret;
+	int ret, cleanup;
 
 	if (!plan->frl || !frl_plan_valid(plan) ||
 	    plan->rate_mask != BIT(4) || plan->hdcp < 1 || plan->hdcp > 3 ||
 	    (plan->start != 0x02 && plan->start != 0x42) || plan->verify_ms > 10000)
 		return -EINVAL;
 	mutex_lock(&frl_setup_lock);
+	if (!frl_output_safe()) {
+		mutex_unlock(&frl_setup_lock);
+		return -EIO;
+	}
 	if (generation != frl_get_sink_generation()) {
 		mutex_unlock(&frl_setup_lock);
 		return -ENODEV;
@@ -310,9 +336,7 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 		ret = -EINVAL;
 		goto fail;
 	}
-	i2c_init(1);
-	i2c_write_data(0x7e40, hdr_data, sizeof(hdr_data));
-	FRL_STEP(i2c_exec());
+	FRL_STEP(frl_upload_hdr(hdr_data, sizeof(hdr_data), generation));
 	FRL_STEP(FRL_SEND(spd));
 	FRL_STEP(frl_set_video_sequence(&config, bt2020, allm));
 	FRL_STEP(allm ? setAllmFlava3(true) : FRL_SEND(mask_7203));
@@ -362,8 +386,10 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 
 fail:
 	pr_err("native FRL setup failed: %d; leaving video muted\n", ret);
-	/* A failed stop must not permit another FRL candidate to start. */
-	frl_record_failure(plan, frl_cleanup() != 0);
+	/* Always stop the encoder; a failed stop must not permit another FRL start. */
+	cleanup = frl_cleanup();
+	if (generation == frl_get_sink_generation())
+		frl_record_failure(plan, cleanup != 0);
 	mutex_unlock(&frl_setup_lock);
 	return ret;
 }

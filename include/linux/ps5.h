@@ -64,7 +64,7 @@ u32 spcie_pervasive0_4000_read(u32 reg);
 int icc_query(u8 *query, u8 *reply);
 
 void hdmiSystemResume(void);
-void sceHdmiInitVideoConfig(void);
+int sceHdmiInitVideoConfig(void);
 int sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422);
 struct ps5_hdmi_frl_config {
 	u8 vic;
@@ -120,6 +120,30 @@ ps5_hdmi_select_plan(const struct drm_display_mode *mode,
 		     const struct hdmi_drm_infoframe *metadata, bool bt2020,
 		     u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
 		     bool limited, bool y420_allowed, struct ps5_hdmi_plan *plan);
+enum ps5_hdmi_plan_status
+ps5_hdmi_select_plan_filtered(const struct drm_display_mode *mode,
+			      const struct drm_display_info *info, unsigned int max_bpc,
+			      const struct hdmi_drm_infoframe *metadata, bool bt2020,
+			      u32 dp_capacity_kbps, u32 edid_crc, u8 preferred_format,
+			      bool limited, bool y420_allowed, u16 rejected,
+			      struct ps5_hdmi_plan *plan);
+u32 ps5_hdmi_connection_generation(void);
+u64 ps5_hdmi_recovery_next_request(void);
+
+struct ps5_hdmi_recovery_status {
+	u64 request;
+	u32 generation;
+	u32 requested_width, requested_height, requested_millihz;
+	u32 actual_width, actual_height, actual_millihz;
+	u32 attempts;
+	u32 revision;
+	int error;
+	u8 format, bpc;
+	bool frl, hdr;
+	char state[16];
+};
+
+void ps5_hdmi_recovery_report(const struct ps5_hdmi_recovery_status *status);
 int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan);
 bool ps5_hdmi_recovery_enabled(void);
 void ps5_hdmi_allm_request(bool game);
