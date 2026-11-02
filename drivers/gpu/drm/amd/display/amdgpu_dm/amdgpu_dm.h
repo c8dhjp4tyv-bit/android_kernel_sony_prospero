@@ -996,6 +996,9 @@ enum amdgpu_dm_cursor_mode {
 
 struct dm_crtc_state {
 	struct drm_crtc_state base;
+#ifdef CONFIG_X86_PS5
+	int ps5_hdmi_setup_error;
+#endif
 	struct dc_stream_state *stream;
 
 	bool cm_has_degamma;
@@ -1029,6 +1032,9 @@ struct dm_crtc_state {
 	enum amdgpu_dm_cursor_mode cursor_mode;
 };
 
+/* The CRTC destroy callback frees the embedded base directly. */
+static_assert(offsetof(struct dm_crtc_state, base) == 0);
+
 #define to_dm_crtc_state(x) container_of(x, struct dm_crtc_state, base)
 
 struct dm_atomic_state {
@@ -1039,13 +1045,19 @@ struct dm_atomic_state {
 
 #define to_dm_atomic_state(x) container_of(x, struct dm_atomic_state, base)
 
+struct dm_ps5_recovery;
+
 struct dm_connector_state {
 	struct drm_connector_state base;
 
 #ifdef CONFIG_X86_PS5
 	struct ps5_hdmi_plan ps5_hdmi_plan;
 	bool ps5_hdmi_plan_valid;
+	struct dm_ps5_recovery *ps5_hdmi_recovery;
+	u32 ps5_hdmi_attempt;
+	bool ps5_hdmi_recovery_commit;
 #endif
+
 	enum amdgpu_rmx_type scaling;
 	uint8_t underscan_vborder;
 	uint8_t underscan_hborder;
