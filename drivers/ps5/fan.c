@@ -4,7 +4,6 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/err.h>
-#include <linux/pci.h>
 #include <linux/unaligned.h>
 #include <linux/ps5.h>
 #include <linux/io.h>
@@ -449,21 +448,8 @@ static void ps5_fan_prepare_backup(struct ps5_fan_data *data)
 	put_unaligned_le16(0, data->backup + 0x583);
 }
 
-static bool ps5_fan_on_viola(void)
-{
-	struct pci_dev *pdev = NULL;
-
-	while ((pdev = pci_get_device(PCI_VENDOR_ID_ATI, PCI_ANY_ID, pdev))) {
-		if (ps5_is_viola(pdev->device)) {
-			pci_dev_put(pdev);
-			return true;
-		}
-	}
-	return false;
-}
-
 /*
- * The PS5 Pro hands over with the MainSoC zone in manual mode. Nothing else
+ * The MainSoC zone can be left in manual mode at hand-over. Nothing else
  * drives the fan, so return it to firmware auto.
  */
 static int ps5_fan_reclaim_mainsoc(struct ps5_fan_data *data, u8 mode)
@@ -508,7 +494,7 @@ static int ps5_fan_snapshot(struct ps5_fan_data *data)
 				      mode, sizeof(mode));
 		if (ret || mode[2] == PS5_FAN_MODE_AUTO)
 			continue;
-		if (zone == PS5_ZONE_MAINSOC && ps5_fan_on_viola())
+		if (zone == PS5_ZONE_MAINSOC)
 			ret = ps5_fan_reclaim_mainsoc(data, mode[2]);
 		else
 			ret = -EBUSY;
