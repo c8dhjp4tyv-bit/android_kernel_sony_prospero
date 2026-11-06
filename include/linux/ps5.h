@@ -231,6 +231,8 @@ int icc_fan_update_autoservo_param(void);
 
 void hdmi_notification_handler(struct icc_msg *msg);
 void hdmi_set_hotplug_handler(void (*handler)(void *data), void *data);
+void hdmi_set_unplug_handler(void (*handler)(void *data), void *data);
+bool ps5_hdmi_sink_present(void);
 void hdmi_set_cec_handler(void (*handler)(void *data, const struct icc_msg *msg),
 			  void *data);
 

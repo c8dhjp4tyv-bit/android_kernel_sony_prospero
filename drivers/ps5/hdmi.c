@@ -2274,6 +2274,33 @@ static void hdmi_request_hotplug(void)
 	mutex_unlock(&hotplug_lock);
 }
 
+static void (*unplug_handler)(void *data);
+static void *unplug_data;
+
+void hdmi_set_unplug_handler(void (*handler)(void *data), void *data)
+{
+	mutex_lock(&hotplug_lock);
+	unplug_handler = handler;
+	unplug_data = data;
+	mutex_unlock(&hotplug_lock);
+}
+EXPORT_SYMBOL(hdmi_set_unplug_handler);
+
+/* Track the display behind the bridge. */
+bool ps5_hdmi_sink_present(void)
+{
+	return READ_ONCE(frl_edid_valid);
+}
+EXPORT_SYMBOL(ps5_hdmi_sink_present);
+
+static void hdmi_request_unplug(void)
+{
+	mutex_lock(&hotplug_lock);
+	if (unplug_handler)
+		unplug_handler(unplug_data);
+	mutex_unlock(&hotplug_lock);
+}
+
 static DEFINE_MUTEX(cec_lock);
 static void (*cec_handler)(void *data, const struct icc_msg *msg);
 static void *cec_data;
@@ -2316,6 +2343,7 @@ void hdmi_notification_handler(struct icc_msg *msg)
 		mutex_unlock(&frl_state_lock);
 		last_edid_size = 0;
 		WRITE_ONCE(hdcp_abort_until, jiffies);
+		hdmi_request_unplug();
 	}
 
 	/* Event 4: HDCP failed after the start and the IC muted the video. */

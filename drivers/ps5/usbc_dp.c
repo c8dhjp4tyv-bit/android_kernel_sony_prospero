@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* PS5 USB-C DisplayPort policy. The port controller owns PD negotiation and the mux. */
 
 #define pr_fmt(fmt) "ps5-usbc: " fmt
 
@@ -8,7 +7,18 @@
 #include <linux/notifier.h>
 #include <linux/ps5.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/blkdev.h>
+#include <linux/fs_struct.h>
+#include <linux/mount.h>
+#include <linux/pid.h>
+#include <linux/pid_namespace.h>
+#include <linux/sched/task.h>
+
 #include <linux/unaligned.h>
+#include <linux/sysfs.h>
+#include <linux/usb.h>
+#include <linux/workqueue.h>
 #include <drm/display/drm_dp.h>
 
 #define PS5_USBC_PORT 0
@@ -19,15 +29,9 @@
 #define USBC_SET_SUPPORTED_DEVICES 0x19
 #define USBC_MODE_NORMAL 5
 
-/* Prepare the FAT port before attachment can negotiate DP and assert HPD.
- * AMDGPU calls this policy only after selecting a unique USB-C/HDMI route;
- * real HPD and DRM detection/modesetting still control the video stream.
- * Off by default: reprogramming the controller re-attaches the port, which
- * resets any USB device on it, such as a boot drive. enable=1 opts in.
- */
-static bool enable;
-module_param(enable, bool, 0444);
-MODULE_PARM_DESC(enable, "Prepare FAT USB-C DP policy: supported-device RAM table and NORMAL mode (default: off; enabling it resets any USB device on the port)");
+static int enable = -1;
+module_param(enable, int, 0444);
+MODULE_PARM_DESC(enable, "USB-C DisplayPort: -1 auto, when a display appears (default); 0 off; 1 at boot (resets any USB device on the port)");
 
 static unsigned int dp_lanes = 4;
 module_param(dp_lanes, uint, 0444);
@@ -40,6 +44,46 @@ MODULE_PARM_DESC(pdcon_mode, "USB-C controller operating mode: 5=NORMAL, 3=DETEC
 static bool probe_without_hpd;
 module_param(probe_without_hpd, bool, 0444);
 MODULE_PARM_DESC(probe_without_hpd, "Probe native AUX with low HPD; connect only after a valid DPCD reply (default: off)");
+
+static char *extra_device;
+module_param(extra_device, charp, 0444);
+MODULE_PARM_DESC(extra_device, "Extra DP partners for the supported-device table, from their USB-PD identity: up to 5 comma-separated VID:PID or VID:PIDMIN-PIDMAX in hex (default: none)");
+
+static unsigned int extra_flags;
+module_param(extra_flags, uint, 0444);
+MODULE_PARM_DESC(extra_flags, "Table flags for extra_device: bit 0 PDOnly, bit 1 Caesar (default: 0)");
+
+static bool learn;
+module_param(learn, bool, 0644);
+MODULE_PARM_DESC(learn, "Add the vendor of a USB Billboard device that reports DisplayPort not configured to the table (default: off)");
+
+static char *probe_vendors = "2109,0bda,04b4,0451,048d,0424,1fc9,1f29";
+module_param(probe_vendors, charp, 0444);
+MODULE_PARM_DESC(probe_vendors, "USB-C PD chip vendors tried after the display's own USB vendors, comma-separated hex (default: VIA, Realtek, Cypress, TI, ITE, Microchip, NXP, Analogix)");
+
+static DEFINE_MUTEX(usbc_lock);
+static u16 learned_vid[5];
+static int learned_count;
+
+static u16 trial_vid[5];
+static int trial_count;
+
+static int learned_get(char *buf, const struct kernel_param *kp)
+{
+	int i, n = 0;
+
+	mutex_lock(&usbc_lock);
+	for (i = 0; i < learned_count; i++)
+		n += sysfs_emit_at(buf, n, "%s%04x:0000-ffff", i ? "," : "", learned_vid[i]);
+	mutex_unlock(&usbc_lock);
+	return n + sysfs_emit_at(buf, n, "\n");
+}
+
+static const struct kernel_param_ops learned_ops = {
+	.get = learned_get,
+};
+module_param_cb(learned, &learned_ops, NULL, 0444);
+MODULE_PARM_DESC(learned, "Display vendors found this boot, in extra_device format (read only)");
 
 static u8 saved_mode;
 static bool saved_mode_valid;
@@ -85,8 +129,8 @@ static int check_reply(const struct icc_msg *msg, const struct icc_msg *request,
 static int checked_query_data(u8 service, u16 command, const u8 *data,
 			      size_t data_size, size_t reply_size, u8 *payload)
 {
-	/* The three supported-device records need 32 payload + 12 header bytes. */
-	u8 query[44] = {};
+	/* Eight records plus the ICC header. */
+	u8 query[94] = {};
 	struct icc_msg *request = (struct icc_msg *)query;
 	u8 *buffer;
 	struct icc_msg *msg;
@@ -104,7 +148,7 @@ static int checked_query_data(u8 service, u16 command, const u8 *data,
 				    sizeof(*request) + data_size);
 	memcpy(request->data, data, data_size);
 
-	/* Separate storage preserves the transaction ID assigned by icc_send(). */
+	/* Preserve the request transaction ID. */
 	ret = icc_query(query, buffer);
 	if (!ret)
 		ret = check_reply(msg, request, reply_size);
@@ -123,30 +167,99 @@ static int checked_query(u8 service, u16 command, u8 first, u8 second,
 				  reply_size, payload);
 }
 
+#define USBC_DEVICE_RECORD_SIZE 10
+
+#define USBC_MAX_EXTRA_DEVICES 5
+
+static int usbc_parse_extra_devices(u8 *records)
+{
+	const char *p = extra_device;
+	int count = 0;
+
+	if (!p || !*p)
+		return 0;
+	if (extra_flags > 3)
+		goto invalid;
+	while (*p) {
+		u16 vid, pid_min, pid_max;
+		int fields, end = 0;
+		u8 *record = records + count * USBC_DEVICE_RECORD_SIZE;
+
+		if (count == USBC_MAX_EXTRA_DEVICES)
+			goto invalid;
+
+		fields = sscanf(p, "%hx:%hx%n-%hx%n", &vid, &pid_min, &end, &pid_max, &end);
+		if (fields == 2)
+			pid_max = pid_min;
+		if ((fields != 2 && fields != 3) || pid_min > pid_max ||
+		    (p[end] && p[end] != ','))
+			goto invalid;
+		put_unaligned_le16(vid, record);
+		put_unaligned_le16(pid_min, record + 2);
+		put_unaligned_le16(pid_max, record + 4);
+		put_unaligned_le32(extra_flags, record + 6);
+		count++;
+		p += end;
+		if (*p == ',' && !*++p)
+			goto invalid;
+	}
+	return count;
+invalid:
+	pr_warn("ignoring invalid extra_device \"%s\" (flags %u)\n",
+		extra_device, extra_flags);
+	return 0;
+}
+
+static int usbc_send_supported_devices(const u8 *table)
+{
+	return checked_query_data(ICC_SERVICE_ID_USBC, USBC_SET_SUPPORTED_DEVICES, table,
+				  2 + table[1] * USBC_DEVICE_RECORD_SIZE, 0, NULL);
+}
+
 static int usbc_set_supported_devices(void)
 {
-	/* ICC 0x19 replaces the RAM table, so retain both original firmware entries.
-	 * Wire records are LE16 VID, LE16 PID min/max, LE32 flags (10 bytes).
-	 * flags bit 0 = PDOnly, bit 1 = Caesar. Genesys identifies the tested
-	 * USB-C/DP cable candidate; its exact PD PID has not been captured.
-	 * No NVS write is performed. A fresh Type-C attachment may be needed
-	 * if PDCON already negotiated USB before this policy was installed.
-	 */
 	static const u8 devices[] = {
 		PS5_USBC_PORT, 3,
 		0x4c, 0x05, 0xde, 0x0c, 0xde, 0x0c, 0x02, 0, 0, 0,
 		0x4c, 0x05, 0x6b, 0x0d, 0x75, 0x0d, 0, 0, 0, 0,
 		0xe3, 0x05, 0, 0, 0xff, 0xff, 0, 0, 0, 0,
 	};
-	int ret;
+	u8 table[sizeof(devices) + USBC_MAX_EXTRA_DEVICES * USBC_DEVICE_RECORD_SIZE];
+	int extra, ret, i;
 
 	BUILD_BUG_ON(sizeof(struct icc_msg) != 12);
 	BUILD_BUG_ON(sizeof(devices) != 32);
-	ret = checked_query_data(ICC_SERVICE_ID_USBC,
-				 USBC_SET_SUPPORTED_DEVICES, devices,
-				 sizeof(devices), 0, NULL);
+	extra = usbc_parse_extra_devices(table + sizeof(devices));
+	for (i = 0; i < learned_count + trial_count && extra < USBC_MAX_EXTRA_DEVICES;
+	     i++, extra++) {
+		u8 *record = table + sizeof(devices) + extra * USBC_DEVICE_RECORD_SIZE;
+
+		put_unaligned_le16(i < learned_count ? learned_vid[i] :
+				   trial_vid[i - learned_count],
+				   record);
+		put_unaligned_le16(0, record + 2);
+		put_unaligned_le16(0xffff, record + 4);
+		put_unaligned_le32(0, record + 6);
+	}
+	if (!extra) {
+		ret = usbc_send_supported_devices(devices);
+		if (!ret)
+			pr_debug("supported-device table applied\n");
+		return ret;
+	}
+
+	memcpy(table, devices, sizeof(devices));
+	table[1] = 3 + extra;
+	ret = usbc_send_supported_devices(table);
+	if (!ret) {
+		pr_debug("supported-device table applied with extra_device %s, %d learned\n",
+			 extra_device ? extra_device : "", learned_count);
+		return 0;
+	}
+	pr_warn("extra_device table rejected (%d); using the original table\n", ret);
+	ret = usbc_send_supported_devices(devices);
 	if (!ret)
-		pr_info("USB-C controller accepted supported-device RAM policy\n");
+		pr_debug("supported-device table applied\n");
 	return ret;
 }
 
@@ -158,7 +271,7 @@ static int usbc_query(u16 command, u8 argument, size_t reply_size, u8 *buffer)
 
 bool ps5_usbc_dp_enabled(void)
 {
-	return enable;
+	return enable != 0;
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_enabled);
 
@@ -174,7 +287,7 @@ bool ps5_usbc_dp_receiver_present(const u8 *dpcd, size_t length)
 
 	if (length != DP_RECEIVER_CAP_SIZE)
 		return false;
-	/* Accept known DP revisions and the 8b/10b rates supported by this GPU. */
+
 	if (!((dpcd[DP_DPCD_REV] >= 0x10 && dpcd[DP_DPCD_REV] <= 0x14) ||
 	      (dpcd[DP_DPCD_REV] >= 0x20 && dpcd[DP_DPCD_REV] <= 0x21)))
 		return false;
@@ -198,7 +311,7 @@ int ps5_usbc_dp_get_mode(u8 *mode)
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_get_mode);
 
-int ps5_usbc_dp_enable(void)
+static int usbc_enable_locked(void)
 {
 	u8 expected = pdcon_mode;
 	u8 observed;
@@ -211,7 +324,7 @@ int ps5_usbc_dp_enable(void)
 		return -EPROBE_DEFER;
 	if ((dp_lanes != 2 && dp_lanes != 4) || pdcon_mode > 255)
 		return -EINVAL;
-	/* Save the baseline before any setter, including a failed transition. */
+
 	if (!saved_mode_valid) {
 		ret = ps5_usbc_dp_get_mode(&saved_mode);
 		if (ret)
@@ -219,37 +332,46 @@ int ps5_usbc_dp_enable(void)
 		saved_mode_valid = true;
 	}
 
-	/* Install the partner policy before power/Working can negotiate DP. */
 	ret = usbc_set_supported_devices();
 	if (ret)
 		return ret;
 
-	/* VBUS is device 2, as in the supplied controller bring-up sequence. */
 	ret = checked_query(ICC_SERVICE_ID_DEVICE, 0, 2, 1, 0, NULL);
 	if (ret)
 		return ret;
 	ret = usbc_query(USBC_NOTIFY_SOC_WORKING, 0, 0, NULL);
 	if (ret)
 		return ret;
-	/* Keep the supplied firmware sequence's SOC notification settling delay. */
+	/* Firmware settling delay. */
 	msleep(200);
 
 	ret = usbc_query(USBC_SET_PDCON_OP_MODE, expected, 0, NULL);
 	if (ret)
 		return ret;
-	/* A successful setter reply does not mean the transition has completed. */
+
 	for (attempt = 0; attempt < 40; attempt++) {
 		ret = ps5_usbc_dp_get_mode(&observed);
 		if (ret)
 			return ret;
 		if (observed == expected) {
-			pr_info("USB-C controller mode %u confirmed; native HPD/AUX must still be verified\n",
-				observed);
+			pr_debug("controller mode %u\n", observed);
 			return 0;
 		}
 		msleep(50);
 	}
 	return -ETIMEDOUT;
+}
+
+int ps5_usbc_dp_enable(void)
+{
+	int ret = 0;
+
+	mutex_lock(&usbc_lock);
+
+	if (enable > 0 || learned_count)
+		ret = usbc_enable_locked();
+	mutex_unlock(&usbc_lock);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_enable);
 
@@ -257,26 +379,42 @@ void ps5_usbc_dp_disable(void)
 {
 	int ret;
 
-	if (!enable || !saved_mode_valid || !spcie_is_initialized())
+	if (!enable || !spcie_is_initialized())
 		return;
-	ret = usbc_query(USBC_SET_PDCON_OP_MODE, saved_mode, 0, NULL);
-	if (ret)
-		pr_warn("failed to restore USB-C controller mode %u: %d\n", saved_mode, ret);
-	else
-		saved_mode_valid = false;
+	mutex_lock(&usbc_lock);
+	if (saved_mode_valid) {
+		ret = usbc_query(USBC_SET_PDCON_OP_MODE, saved_mode, 0, NULL);
+		if (ret)
+			pr_warn("failed to restore controller mode %u: %d\n", saved_mode, ret);
+		else
+			saved_mode_valid = false;
+	}
+	mutex_unlock(&usbc_lock);
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_disable);
 
 int ps5_usbc_dp_get_state(struct ps5_usbc_state *state)
 {
-	/* The first two payload bytes are the controller result, not connection data. */
-	return usbc_query(USBC_GET_DEV_CONN_STATE, 0, sizeof(*state), (u8 *)state);
+	static struct ps5_usbc_state last;
+	static bool last_valid;
+	int ret;
+
+	/* Skip the controller result. */
+	ret = usbc_query(USBC_GET_DEV_CONN_STATE, 0, sizeof(*state), (u8 *)state);
+	if (!ret && enable && (!last_valid || memcmp(state, &last, sizeof(last)))) {
+		pr_debug("port state: connected=%u type=%u vconn=%u power=%u mux=%u orientation=%u dp_alt=%u pin=%u hpd=%u\n",
+			 state->connected, state->device_type, state->vconn, state->power,
+			 state->mux, state->orientation, state->dp_alt, state->pin_assignment,
+			 state->hpd);
+		last = *state;
+		last_valid = true;
+	}
+	return ret;
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_get_state);
 
 unsigned int ps5_usbc_dp_lane_count(void)
 {
-	/* DC may probe before policy initialization rejects an invalid parameter. */
 	return dp_lanes == 2 ? 2 : 4;
 }
 EXPORT_SYMBOL_GPL(ps5_usbc_dp_lane_count);
@@ -295,9 +433,310 @@ EXPORT_SYMBOL_GPL(ps5_usbc_unregister_notifier);
 
 void ps5_usbc_notification_handler(struct icc_msg *msg)
 {
-	/* The notification layout is firmware-specific: re-query authoritative state. */
 	blocking_notifier_call_chain(&ps5_usbc_notifiers, 0, NULL);
 }
+
+#define USB_CAP_TYPE_BILLBOARD	0x0d
+#define BILLBOARD_MODES		44
+#define DP_SVID			0xff01
+
+static int ps5_usbc_billboard_dp_state(const u8 *bos, unsigned int total)
+{
+	unsigned int off = bos[0];
+
+	while (off + 3 <= total) {
+		const u8 *cap = bos + off;
+		unsigned int len = cap[0], i;
+
+		if (len < 3 || off + len > total)
+			break;
+		if (cap[1] == USB_DT_DEVICE_CAPABILITY && cap[2] == USB_CAP_TYPE_BILLBOARD &&
+		    len >= BILLBOARD_MODES) {
+			for (i = 0; i < cap[4] && i < 32 * 4 &&
+			     BILLBOARD_MODES + 4 * (i + 1) <= len; i++) {
+				if (get_unaligned_le16(cap + BILLBOARD_MODES + 4 * i) == DP_SVID)
+					return (cap[8 + i / 4] >> (2 * (i % 4))) & 3;
+			}
+		}
+		off += len;
+	}
+	return -1;
+}
+
+static DEFINE_SPINLOCK(usbc_pending_lock);
+static bool search_pending;
+static u16 pending_vid, pending_pid;
+static struct device *pending_host;
+
+struct usbc_storage {
+	struct device *host;
+	struct device *root;
+	bool any;
+};
+
+static int usbc_storage_on_host(struct usb_device *udev, void *data)
+{
+	struct usbc_storage *s = data;
+	int i, ret;
+
+	if (udev->bus->controller != s->host || !udev->actconfig)
+		return 0;
+	for (i = 0; i < udev->actconfig->desc.bNumInterfaces; i++) {
+		struct usb_interface *intf = udev->actconfig->interface[i];
+
+		if (!intf || intf->cur_altsetting->desc.bInterfaceClass != USB_CLASS_MASS_STORAGE)
+			continue;
+		s->any = true;
+		if (!s->root)
+			return -ENODEV;
+		ret = disk_uses_device(dev_to_disk(s->root), &udev->dev);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static struct device *usbc_root_disk(void)
+{
+	struct device *disk = NULL;
+	struct task_struct *init;
+	struct path root;
+
+	rcu_read_lock();
+	init = find_task_by_pid_ns(1, &init_pid_ns);
+	if (init)
+		get_task_struct(init);
+	rcu_read_unlock();
+	if (!init)
+		return NULL;
+	task_lock(init);
+	if (init->fs)
+		get_fs_root(init->fs, &root);
+	else
+		root.mnt = NULL;
+	task_unlock(init);
+	put_task_struct(init);
+	if (!root.mnt)
+		return NULL;
+	if (root.mnt->mnt_sb->s_bdev) {
+		disk = disk_to_dev(root.mnt->mnt_sb->s_bdev->bd_disk);
+		get_device(disk);
+	}
+	path_put(&root);
+	return disk;
+}
+
+#define USBC_MAX_CANDIDATES 24
+
+struct usbc_vendors {
+	struct device *host;
+	u16 vid[USBC_MAX_CANDIDATES];
+	int n;
+};
+
+static void usbc_add_vendor(struct usbc_vendors *c, u16 vid)
+{
+	int i;
+
+	if (!vid || vid == 0x1d6b || c->n == USBC_MAX_CANDIDATES)
+		return;
+	for (i = 0; i < learned_count; i++)
+		if (learned_vid[i] == vid)
+			return;
+	for (i = 0; i < c->n; i++)
+		if (c->vid[i] == vid)
+			return;
+	c->vid[c->n++] = vid;
+}
+
+static int usbc_vendor_on_host(struct usb_device *udev, void *data)
+{
+	struct usbc_vendors *c = data;
+
+	if (udev->bus->controller == c->host)
+		usbc_add_vendor(c, le16_to_cpu(udev->descriptor.idVendor));
+	return 0;
+}
+
+static int usbc_extra_count(void)
+{
+	u8 records[USBC_MAX_EXTRA_DEVICES * USBC_DEVICE_RECORD_SIZE];
+
+	return usbc_parse_extra_devices(records);
+}
+
+static bool usbc_dp_entered(void)
+{
+	struct ps5_usbc_state state;
+	int i;
+
+	for (i = 0; i < 16; i++) {
+		if (!usbc_query(USBC_GET_DEV_CONN_STATE, 0, sizeof(state), (u8 *)&state) &&
+		    state.dp_alt == 2)
+			return true;
+		msleep(250);
+	}
+	return false;
+}
+
+static bool usbc_try(const u16 *vid, int n)
+{
+	memcpy(trial_vid, vid, n * sizeof(*vid));
+	trial_count = n;
+	if (usbc_enable_locked())
+		return false;
+	return usbc_dp_entered();
+}
+
+static u16 searched_vid[8];
+static int searched_count;
+
+static void usbc_learn_fn(struct work_struct *work)
+{
+	struct usbc_vendors c = { .host = pending_host };
+	u16 vid = pending_vid, pid = pending_pid;
+	int room, start, k, i, ret;
+	const char *p;
+
+	mutex_lock(&usbc_lock);
+	for (i = 0; i < searched_count; i++)
+		if (searched_vid[i] == vid)
+			goto out;
+	if (searched_count < ARRAY_SIZE(searched_vid))
+		searched_vid[searched_count++] = vid;
+
+	{
+		struct usbc_storage storage = { .host = c.host, .root = usbc_root_disk() };
+
+		ret = usb_for_each_dev(&storage, usbc_storage_on_host);
+		put_device(storage.root);
+		if (ret) {
+			pr_warn("OS disk is on the port or its path is unresolved (%d); skipping DisplayPort\n",
+				ret);
+			goto out;
+		}
+		if (storage.any)
+			pr_warn("resetting USB storage on the port for DisplayPort\n");
+	}
+
+	room = USBC_MAX_EXTRA_DEVICES - usbc_extra_count() - learned_count;
+	if (room <= 0) {
+		pr_warn("no table room to find the vendor of %04x:%04x\n", vid, pid);
+		goto out;
+	}
+	if (!saved_mode_valid && (enable > 0 || !spcie_is_initialized())) {
+		learned_vid[learned_count++] = vid;
+		pr_info("learned vendor %04x; applied when the policy starts\n", vid);
+		goto out;
+	}
+
+	usbc_add_vendor(&c, vid);
+	usb_for_each_dev(&c, usbc_vendor_on_host);
+	for (p = probe_vendors; p && *p;) {
+		unsigned int v;
+		int end = 0;
+
+		if (sscanf(p, "%x%n", &v, &end) != 1 || v > 0xffff)
+			break;
+		usbc_add_vendor(&c, v);
+		p += end;
+		if (*p != ',')
+			break;
+		p++;
+	}
+
+	for (start = 0; start < c.n; start += room) {
+		k = min(room, c.n - start);
+		if (!usbc_try(c.vid + start, k))
+			continue;
+
+		while (k > 1) {
+			int half = k / 2;
+
+			if (usbc_try(c.vid + start, half)) {
+				k = half;
+			} else {
+				start += half;
+				k -= half;
+			}
+		}
+		trial_count = 0;
+		learned_vid[learned_count++] = c.vid[start];
+		ret = usbc_enable_locked();
+		if (ret || !usbc_dp_entered()) {
+			learned_count--;
+			pr_warn("failed to apply PD vendor %04x: %d\n",
+				c.vid[start], ret ? ret : -ETIMEDOUT);
+			goto restore;
+		}
+		pr_info("DisplayPort works with PD vendor %04x for %04x:%04x; to keep it, add usbc_dp.extra_device=%04x:0000-ffff\n",
+			c.vid[start], vid, pid, c.vid[start]);
+		goto out;
+	}
+	trial_count = 0;
+restore:
+	ret = usbc_enable_locked();
+	if (ret)
+		pr_warn("failed to restore partner table: %d\n", ret);
+	pr_warn("none of %d vendors starts DisplayPort for %04x:%04x; add its PD identity with usbc_dp.extra_device\n",
+		c.n, vid, pid);
+out:
+	mutex_unlock(&usbc_lock);
+	put_device(c.host);
+	spin_lock(&usbc_pending_lock);
+	pending_host = NULL;
+	search_pending = false;
+	spin_unlock(&usbc_pending_lock);
+}
+
+static DECLARE_DELAYED_WORK(usbc_learn_work, usbc_learn_fn);
+
+/* Wait for hub storage. */
+#define USBC_SETTLE_MS 5000
+
+static int usbc_usb_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct usb_device *udev = data;
+	int state;
+
+	if (action != USB_DEVICE_ADD || !enable || !udev->bos)
+		return NOTIFY_DONE;
+	state = ps5_usbc_billboard_dp_state((const u8 *)udev->bos->desc,
+					    le16_to_cpu(udev->bos->desc->wTotalLength));
+	if (state < 0)
+		return NOTIFY_DONE;
+	dev_info(&udev->dev, "Billboard %04x:%04x reports DisplayPort state %d%s\n",
+		 le16_to_cpu(udev->descriptor.idVendor), le16_to_cpu(udev->descriptor.idProduct),
+		 state, state == 3 || learn || enable < 0 ? "" :
+		 " (try usbc_dp.extra_device=VID:0000-ffff or usbc_dp.learn=1)");
+	if (state != 3 && (learn || enable < 0)) {
+		spin_lock(&usbc_pending_lock);
+		if (search_pending) {
+			spin_unlock(&usbc_pending_lock);
+			return NOTIFY_OK;
+		}
+		search_pending = true;
+		pending_vid = le16_to_cpu(udev->descriptor.idVendor);
+		pending_pid = le16_to_cpu(udev->descriptor.idProduct);
+		pending_host = get_device(udev->bus->controller);
+		spin_unlock(&usbc_pending_lock);
+		queue_delayed_work(system_long_wq, &usbc_learn_work,
+				   enable < 0 && !READ_ONCE(learned_count) ?
+				   msecs_to_jiffies(USBC_SETTLE_MS) : 0);
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block usbc_usb_nb = {
+	.notifier_call = usbc_usb_notify,
+};
+
+static int __init usbc_dp_init(void)
+{
+	usb_register_notify(&usbc_usb_nb);
+	return 0;
+}
+module_init(usbc_dp_init);
 
 MODULE_DESCRIPTION("PlayStation 5 USB-C DisplayPort policy");
 MODULE_LICENSE("GPL");
