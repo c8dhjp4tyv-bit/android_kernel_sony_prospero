@@ -3066,6 +3066,7 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 	INIT_DELAYED_WORK(&adev->dm.ps5_hdmi_resetup_work, dm_ps5_hdmi_resetup_work_func);
 	adev->dm.ps5_hdmi_resetup_until = jiffies;
 	hdmi_set_hotplug_handler(dm_ps5_hotplug_handler, &adev->dm);
+	hdmi_set_unplug_handler(dm_ps5_unplug_handler, &adev->dm);
 	ps5_frl_fallback_dev = adev_to_drm(adev);
 	ps5_frl_fallback_crtcs = 0;
 	amdgpu_dm_ps5_usbc_init(&adev->dm);
@@ -3097,6 +3098,7 @@ static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_device *adev = ip_block->adev;
 
 #ifdef CONFIG_X86_PS5
+	hdmi_set_unplug_handler(NULL, NULL);
 	hdmi_set_hotplug_handler(NULL, NULL);
 	cancel_delayed_work_sync(&adev->dm.ps5_hotplug_work);
 	cancel_delayed_work_sync(&adev->dm.ps5_hdmi_resetup_work);
@@ -4291,7 +4293,12 @@ static void amdgpu_dm_ps5_usbc_work(struct work_struct *work)
 	if (active != dm->ps5_usbc_detected_active || rescan ||
 	    (active && !aconnector->dc_sink &&
 				link->type != dc_connection_mst_branch)) {
+		bool was_active = dm->ps5_usbc_detected_active;
+
 		handle_hpd_irq_helper(aconnector);
+		WRITE_ONCE(dm->ps5_usbc_detected_active, active);
+		if (active != was_active && !ps5_hdmi_sink_present())
+			drm_kms_helper_hotplug_event(aconnector->base.dev);
 		if (active && link->local_sink)
 			drm_dbg_kms(aconnector->base.dev,
 				    "PS5 USB-C AUX index=%u: DPCD rev=%#x EDID bytes=%u monitor=%s\n",
@@ -4483,6 +4490,14 @@ void dm_ps5_hotplug_work_func(struct work_struct *work)
 	else if (!failures && dm->ps5_hotplug_failures >= PS5_HOTPLUG_RETRIES)
 		drm_info(dev, "PS5: DP link trained after HDMI hotplug\n");
 	WRITE_ONCE(dm->ps5_hotplug_failures, failures);
+}
+
+void dm_ps5_unplug_handler(void *data)
+{
+	struct amdgpu_display_manager *dm = data;
+
+	if (dm_ps5_hdmi_phantom(dm))
+		drm_kms_helper_hotplug_event(adev_to_drm(dm->adev));
 }
 
 void dm_ps5_hotplug_handler(void *data)
@@ -7965,7 +7980,14 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
 }
 
 #ifdef CONFIG_X86_PS5
+/* Hide the empty HDMI bridge while USB-C is active. */
+bool dm_ps5_hdmi_phantom(struct amdgpu_display_manager *dm)
+{
+	return dm->ps5_usbc_connector && READ_ONCE(dm->ps5_usbc_detected_active) &&
+	       !ps5_hdmi_sink_present();
+}
 #endif
+
 /**
  * amdgpu_dm_connector_detect() - Detect whether a DRM connector is connected to a display
  *
@@ -7995,6 +8017,9 @@ amdgpu_dm_connector_detect(struct drm_connector *connector, bool force)
 		return connector_status_disconnected;
 
 #ifdef CONFIG_X86_PS5
+	if (dm_ps5_is_hdmi_connector(connector) &&
+	    dm_ps5_hdmi_phantom(&drm_to_adev(connector->dev)->dm))
+		return connector_status_disconnected;
 #endif
 	return (aconnector->dc_sink ? connector_status_connected :
 			connector_status_disconnected);
