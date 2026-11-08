@@ -2210,6 +2210,17 @@ bool isHdmiNative420Supported(void)
 }
 EXPORT_SYMBOL(isHdmiNative420Supported);
 
+/*
+ * VERDE always programs the HDMI side for 8 bpc: setHdmiVideoConfigVerde()
+ * ignores the stream depth. A deeper DP input (picked for sinks that advertise
+ * deep color) leaves the sink without a usable signal.
+ */
+bool isHdmiDeepColorSupported(void)
+{
+	return hdmi_ic_type == HDMI_IC_TYPE_FLAVA3;
+}
+EXPORT_SYMBOL(isHdmiDeepColorSupported);
+
 static DEFINE_MUTEX(hdmi_edid_lock);
 static const struct drm_edid *real_edid;
 static struct drm_connector *hdmi_connector;

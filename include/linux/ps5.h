@@ -171,6 +171,7 @@ bool isHdmiModeValid(const struct drm_display_mode *mode,
 int getHdmiExtendedModes(void);
 bool isHdmiHdrSupported(void);
 bool isHdmiNative420Supported(void);
+bool isHdmiDeepColorSupported(void);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);
