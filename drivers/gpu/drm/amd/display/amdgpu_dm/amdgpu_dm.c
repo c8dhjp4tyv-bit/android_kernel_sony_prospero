@@ -8577,6 +8577,8 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 	     aconnector->dc_link->dpcd_caps.dongle_type == DISPLAY_DONGLE_DP_HDMI_CONVERTER))
 		bpc_limit = 8;
 
+#ifdef CONFIG_X86_PS5
+#endif
 	do {
 		drm_dbg_kms(connector->dev, "Trying with %d bpc\n", requested_bpc);
 		stream = create_stream_for_sink(connector, drm_mode,
