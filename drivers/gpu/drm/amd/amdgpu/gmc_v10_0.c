@@ -376,6 +376,7 @@ static void gmc_v10_0_flush_gpu_tlb_pasid(struct amdgpu_device *adev,
 								  &queried);
 		if (!valid || queried != pasid)
 			continue;
+		matched++;
 
 		if (all_hub) {
 			for_each_set_bit(i, adev->vmhubs_mask,
@@ -396,6 +397,23 @@ static void gmc_v10_0_flush_gpu_tlb_pasid(struct amdgpu_device *adev,
 					adev, vmid, AMDGPU_GFXHUB(0),
 					flush_type);
 		}
+	}
+
+	/*
+	 * The PS5 never programs ATC_VMID*_PASID_MAPPING (all zero under HWS),
+	 * so the lookup above finds no VMID and nothing gets invalidated: KFD
+	 * then runs on stale translations (page faults, lost writes). Flush
+	 * every KFD VMID instead; that is only a few register writes.
+	 */
+	if (!matched && gfx1013_pasid_path) {
+		dev_info_once(adev->dev,
+			      "GFX1013: no VMID for PASID %u, flushing all KFD VMIDs\n",
+			      pasid);
+		for (vmid = adev->vm_manager.first_kfd_vmid;
+		     vmid < AMDGPU_NUM_VMID; vmid++)
+			for_each_set_bit(i, adev->vmhubs_mask, AMDGPU_MAX_VMHUBS)
+				gmc_v10_0_flush_gpu_tlb_internal(adev, vmid, i,
+								 flush_type, true);
 	}
 }
 
