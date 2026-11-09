@@ -86,7 +86,16 @@
 #include <linux/kref.h>
 #include "ps5-hdmi-recovery.h"
 
+static void dm_ps5_recovery_get(struct dm_ps5_recovery *recovery);
+static void dm_ps5_recovery_put(struct dm_ps5_recovery *recovery);
+static u16 dm_ps5_recovery_mask(const struct drm_connector_state *state,
+				const struct drm_display_mode *mode);
+
+DECLARE_DELAYED_WORK(ps5_frl_fallback_work, dm_ps5_frl_fallback_work_func);
+struct drm_device *ps5_frl_fallback_dev;
+unsigned long ps5_frl_fallback_crtcs;
 #endif
+
 #include <drm/drm_privacy_screen_consumer.h>
 #include <drm/display/drm_dp_mst_helper.h>
 #include <drm/display/drm_hdmi_helper.h>
@@ -6980,6 +6989,7 @@ get_output_color_space(const struct dc_crtc_timing *dc_crtc_timing,
 		if (color_space == COLOR_SPACE_YCBCR709 ||
 		    color_space == COLOR_SPACE_YCBCR709_LIMITED)
 			color_space = COLOR_SPACE_SRGB;
+		/* The bridge plan follows only an explicit "Limited". */
 		if (connector_state->hdmi.broadcast_rgb == DRM_HDMI_BROADCAST_RGB_LIMITED) {
 			if (color_space == COLOR_SPACE_SRGB)
 				color_space = COLOR_SPACE_SRGB_LIMITED;
@@ -8593,10 +8603,21 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 		/* Native 4:2:0 needs a matching converter plan. */
 		if (dm_ps5_is_hdmi_connector(connector) && isHdmiNative420Supported() &&
 		    stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR420) {
+			enum dc_color_depth color = stream->timing.display_color_depth;
 			struct ps5_hdmi_plan probe;
+			unsigned int depth;
+
+			if (!dm_state ||
+			    dm_ps5_select_frl_plan(drm_mode, &dm_state->base,
+						   requested_bpc, &probe) != PS5_HDMI_PLAN_OK ||
+			    probe.input_format != PS5_HDMI_420 ||
+			    probe.config.bpc != depth) {
 				dc_stream_release(stream);
+				return NULL;
+			}
 		}
 #endif
+
 		dc_result = dc_validate_stream(adev->dm.dc, stream);
 
 		if (!aconnector) /* writeback connector */
@@ -11701,6 +11722,7 @@ static int dm_ps5_hdmi_enable(struct dc_stream_state *stream,
 		if (ret)
 			return ret;
 	} else {
+		enum dc_color_depth depth = stream->timing.display_color_depth;
 		bool yuv422 = stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR422;
 
 		if (ret)

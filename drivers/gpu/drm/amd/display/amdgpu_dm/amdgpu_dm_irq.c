@@ -31,6 +31,11 @@
 #include "amdgpu_dm.h"
 #include "amdgpu_dm_irq.h"
 
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#include "ps5-hdmi-recovery.h"
+#endif
+
 /**
  * DOC: overview
  *
