@@ -56,7 +56,7 @@ out:
 	return ret;
 }
 
-static void dm_ps5_frl_fallback_work_func(struct work_struct *work)
+void dm_ps5_frl_fallback_work_func(struct work_struct *work)
 {
 	struct drm_device *dev = READ_ONCE(ps5_frl_fallback_dev);
 	struct drm_connector_list_iter iter;

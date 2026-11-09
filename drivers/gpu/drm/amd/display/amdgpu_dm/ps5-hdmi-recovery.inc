@@ -195,7 +195,7 @@ out:
 	return attempt;
 }
 
-static bool dm_ps5_recovery_start(struct dm_connector_state *conn)
+bool dm_ps5_recovery_start(struct dm_connector_state *conn)
 {
 	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
 	unsigned long flags;
@@ -215,8 +215,8 @@ static bool dm_ps5_recovery_start(struct dm_connector_state *conn)
 	return start;
 }
 
-static void dm_ps5_recovery_complete(struct dm_connector_state *conn,
-				     const struct dc_stream_state *stream, int error)
+void dm_ps5_recovery_complete(struct dm_connector_state *conn,
+			      const struct dc_stream_state *stream, int error)
 {
 	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
 	struct drm_display_mode mode, candidate;
@@ -251,7 +251,7 @@ static void dm_ps5_recovery_complete(struct dm_connector_state *conn,
 		recovery->status.actual_width = mode.hdisplay;
 		recovery->status.actual_height = mode.vdisplay;
 		recovery->status.actual_millihz = dm_ps5_mode_millihz(&mode);
-		recovery->status.bpc = convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
+		recovery->status.bpc = amdgpu_dm_convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
 		recovery->status.format = stream->timing.pixel_encoding == PIXEL_ENCODING_RGB ?
 			PS5_HDMI_RGB : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR444 ?
 			PS5_HDMI_444 : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR420 ?

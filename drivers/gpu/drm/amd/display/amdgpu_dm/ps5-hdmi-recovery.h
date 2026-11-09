@@ -3,6 +3,7 @@
 #define AMDGPU_DM_PS5_HDMI_RECOVERY_H
 
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <drm/drm_connector.h>
 
 #define PS5_HDMI_RECOVERY_ATTEMPTS 16
@@ -46,11 +47,42 @@ struct dm_ps5_recovery {
 	enum dm_ps5_recovery_state state;
 };
 
-static void dm_ps5_recovery_get(struct dm_ps5_recovery *recovery);
-static void dm_ps5_recovery_put(struct dm_ps5_recovery *recovery);
-static void dm_ps5_mode_from_timing(const struct dc_crtc_timing *timing,
-				    struct drm_display_mode *mode);
-static u16 dm_ps5_recovery_mask(const struct drm_connector_state *state,
-				const struct drm_display_mode *mode);
+#define PS5_HDMI_RESETUP_WINDOW_MS	10000
+#define PS5_HDMI_RESETUP_DELAY_MS	500
+#define PS5_HOTPLUG_RETRIES		3
+#define PS5_HOTPLUG_BACKOFF_MS		5000
+#define PS5_HOTPLUG_BACKOFF_MAX_MS	60000
+
+struct amdgpu_display_manager;
+struct dc_crtc_timing;
+struct dc_stream_state;
+struct dm_connector_state;
+struct drm_device;
+struct work_struct;
+
+extern struct delayed_work ps5_frl_fallback_work;
+extern struct drm_device *ps5_frl_fallback_dev;
+extern unsigned long ps5_frl_fallback_crtcs;
+
+void amdgpu_dm_ps5_usbc_init(struct amdgpu_display_manager *dm);
+void amdgpu_dm_ps5_usbc_fini(struct amdgpu_display_manager *dm);
+void amdgpu_dm_ps5_usbc_start(struct amdgpu_display_manager *dm);
+void amdgpu_dm_ps5_usbc_stop(struct amdgpu_display_manager *dm);
+int amdgpu_dm_ps5_usbc_configure(struct amdgpu_display_manager *dm);
+void dm_ps5_hotplug_handler(void *data);
+void dm_ps5_unplug_handler(void *data);
+void dm_ps5_hotplug_work_func(struct work_struct *work);
+
+bool dm_ps5_is_hdmi_connector(struct drm_connector *connector);
+bool dm_ps5_hdmi_phantom(struct amdgpu_display_manager *dm);
+void dm_ps5_set_hdr_config(const struct drm_connector_state *state);
+bool dm_ps5_recovery_start(struct dm_connector_state *conn);
+void dm_ps5_recovery_complete(struct dm_connector_state *conn,
+			      const struct dc_stream_state *stream, int error);
+void dm_ps5_hdmi_resetup_work_func(struct work_struct *work);
+void dm_ps5_frl_fallback_work_func(struct work_struct *work);
+
+void dm_ps5_mode_from_timing(const struct dc_crtc_timing *timing,
+			     struct drm_display_mode *mode);
 
 #endif
