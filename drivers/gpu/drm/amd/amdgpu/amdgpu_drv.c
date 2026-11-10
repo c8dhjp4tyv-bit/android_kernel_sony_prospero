@@ -320,6 +320,16 @@ module_param_named(moverate, amdgpu_moverate, int, 0600);
 MODULE_PARM_DESC(audio, "Audio enable (-1 = auto, 0 = disable, 1 = enable)");
 module_param_named(audio, amdgpu_audio, int, 0444);
 
+#ifdef CONFIG_X86_PS5
+/**
+ * DOC: ps5_sensors (int)
+ * Expose PS5 GPU load, temperature and clock. The default is 1 (enable).
+ */
+int amdgpu_ps5_sensors = 1;
+MODULE_PARM_DESC(ps5_sensors, "PS5 GPU sensors (0 = disable, 1 = enable (default))");
+module_param_named(ps5_sensors, amdgpu_ps5_sensors, int, 0444);
+#endif
+
 /**
  * DOC: disp_priority (int)
  * Set display Priority (1 = normal, 2 = high). Only affects non-DC display handling. The default is 0 (auto).

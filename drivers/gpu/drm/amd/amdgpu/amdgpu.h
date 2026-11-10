@@ -1343,7 +1343,9 @@ struct amdgpu_device {
 	struct hrtimer			ps5_kfd_timer;	/* KFD GUI_ACTIVE sampling */
 	bool				ps5_kfd_busy;
 	struct platform_device		*ps5_gpufreq;
+	struct device			*ps5_hwmon;
 #endif
+
 	/* KFD
 	 * Must be last --ends in a flexible-array member.
 	 */
@@ -1389,6 +1391,12 @@ static inline bool amdgpu_ps5_viola_fw(struct amdgpu_device *adev)
 	return false;
 #endif
 }
+
+#ifdef CONFIG_X86_PS5
+extern int amdgpu_ps5_sensors;
+int amdgpu_ps5_sensors_init(struct amdgpu_device *adev);
+void amdgpu_ps5_sensors_fini(struct amdgpu_device *adev);
+#endif
 
 static inline struct amdgpu_device *drm_to_adev(struct drm_device *ddev)
 {

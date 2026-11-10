@@ -4965,8 +4965,12 @@ fence_driver_init:
 	amdgpu_xcp_sysfs_init(adev);
 
 #ifdef CONFIG_X86_PS5
+	/* A Pro without Viola firmware loses its SMU mailbox. */
+	if (adev->asic_type == CHIP_CYAN_SKILLFISH &&
+	    (!amdgpu_is_viola(adev) || amdgpu_ps5_viola_fw(adev))) {
 		adev->ps5_gpufreq = ps5_gpufreq_register(adev->dev,
 							 amdgpu_fence_ps5_busy_ns);
+	}
 #endif
 	if (IS_ENABLED(CONFIG_PERF_EVENTS))
 		r = amdgpu_pmu_init(adev);
@@ -5100,6 +5104,7 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	amdgpu_reg_state_sysfs_fini(adev);
 	amdgpu_xcp_sysfs_fini(adev);
 #ifdef CONFIG_X86_PS5
+	amdgpu_ps5_sensors_fini(adev);
 	amdgpu_fence_ps5_kfd_active(adev, false);
 	platform_device_unregister(adev->ps5_gpufreq);
 	adev->ps5_gpufreq = NULL;
