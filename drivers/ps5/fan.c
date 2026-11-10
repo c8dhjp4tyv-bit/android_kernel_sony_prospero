@@ -20,6 +20,11 @@
 #define PS5_FAN_PARAM_OFF		4
 #define PS5_FAN_PARAM_SIZE		0x6ae
 
+static bool restore_table = true;
+module_param(restore_table, bool, 0444);
+MODULE_PARM_DESC(restore_table,
+		 "Restore the console servo table at suspend and shutdown (default: true)");
+
 #define GDDR6_SAMSUNG		0x01
 #define GDDR6_HYNIX		0x06
 #define GDDR6_MICRON		0x0f
@@ -334,6 +339,7 @@ struct ps5_fan_data {
 	bool emergency;
 	bool suspended;
 	bool has_sensor18;
+	bool original_ok;
 };
 
 static int ps5_fan_message(u8 service, u16 type, u16 length,
@@ -446,6 +452,32 @@ static void ps5_fan_prepare_backup(struct ps5_fan_data *data)
 	}
 
 	put_unaligned_le16(0, data->backup + 0x583);
+}
+
+/*
+ * An earlier kernel left its quiet table, after a kexec on a board without
+ * a table above.
+ */
+static bool ps5_fan_quiet_left(const u8 *table)
+{
+	int block, field;
+
+	for (block = 0; block < 4; block++) {
+		const u8 *record = table + block * 0x160 + 0x20;
+
+		for (field = 0; field < ARRAY_SIZE(ps5_fan_quiet_servo); field++)
+			if (get_unaligned_le32(record + ps5_fan_quiet_servo[field].offset) !=
+			    ps5_fan_quiet_servo[field].value)
+				return false;
+	}
+	return true;
+}
+
+static void ps5_fan_restore_original(struct ps5_fan_data *data)
+{
+	if (restore_table && data->original_ok &&
+	    icc_fan_update_param(data->original))
+		dev_warn(data->dev, "console servo table not restored\n");
 }
 
 /*
@@ -872,6 +904,10 @@ static int ps5_fan_hwmon_probe(struct platform_device *pdev)
 	ret = ps5_fan_snapshot(data);
 	if (ret)
 		return ret;
+	data->original_ok = !ps5_fan_quiet_left(data->original);
+	if (!data->original_ok)
+		dev_warn(&pdev->dev,
+			 "servo table already changed by an earlier kernel, not restoring\n");
 	duty = get_unaligned_le16(data->original + 2);
 	data->default_curve = ps5_fan_board_curve(ps5_duty_to_pwm(duty));
 	data->curve = data->default_curve;
@@ -913,8 +949,12 @@ static int ps5_fan_hwmon_suspend(struct device *dev)
 	mutex_unlock(&data->lock);
 	cancel_delayed_work_sync(&data->work);
 	mutex_lock(&data->lock);
+	ps5_fan_restore_original(data);
 	data->wire_mode = -1;
 	ret = ps5_fan_set_mode(data, PS5_FAN_MODE_AUTO);
+	/* Linux keeps the fan */
+	if (ret && restore_table && data->original_ok)
+		icc_fan_update_param(data->backup);
 	mutex_unlock(&data->lock);
 	if (ret) {
 		mutex_lock(&data->lock);
@@ -962,6 +1002,7 @@ static void ps5_fan_hwmon_shutdown(struct platform_device *pdev)
 	mutex_unlock(&data->lock);
 	cancel_delayed_work_sync(&data->work);
 	mutex_lock(&data->lock);
+	ps5_fan_restore_original(data);
 	data->wire_mode = -1;
 	if (ps5_fan_set_mode(data, PS5_FAN_MODE_AUTO))
 		dev_warn(data->dev,
