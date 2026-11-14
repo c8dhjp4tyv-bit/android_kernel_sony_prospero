@@ -8588,6 +8588,7 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 		bpc_limit = 8;
 
 #ifdef CONFIG_X86_PS5
+	/* VERDE: a depth the HDMI side cannot carry gives a black screen. */
 #endif
 	do {
 		drm_dbg_kms(connector->dev, "Trying with %d bpc\n", requested_bpc);
@@ -9514,14 +9515,21 @@ static bool dm_ps5_mode_larger(const struct drm_display_mode *a,
 		return drm_mode_vrefresh(a) > drm_mode_vrefresh(b);
 	return a->clock > b->clock;
 }
+
+/* Prefer the largest stock mode that fits the EDID's native size. */
 static void dm_ps5_set_preferred_mode(struct drm_connector *connector)
 {
+	struct drm_display_mode *mode, *best = NULL, *fit = NULL, *native = NULL;
 	bool preferred = false;
 
 	if (getHdmiExtendedModes() != 1)
 		return;
 
 	list_for_each_entry(mode, &connector->probed_modes, head) {
+		if (mode->type & DRM_MODE_TYPE_PREFERRED) {
+			native = mode;
+			break;
+		}
 	}
 
 	list_for_each_entry(mode, &connector->probed_modes, head) {
@@ -9532,10 +9540,17 @@ static void dm_ps5_set_preferred_mode(struct drm_connector *connector)
 			preferred = true;
 		if (!best || dm_ps5_mode_larger(mode, best))
 			best = mode;
+		if (native && mode->hdisplay <= native->hdisplay &&
+		    mode->vdisplay <= native->vdisplay &&
+		    (!fit || dm_ps5_mode_larger(mode, fit)))
+			fit = mode;
 	}
 
 	if (!best)
 		return;
+	if (fit)
+		best = fit;
+
 	list_for_each_entry(mode, &connector->probed_modes, head) {
 		if (!isHdmiModeStock(mode))
 			mode->type &= ~DRM_MODE_TYPE_PREFERRED;
@@ -10219,7 +10234,43 @@ static void remove_stream(struct amdgpu_device *adev,
 #define DP_HDR_SDP_EOTF_IDX 2
 
 #ifdef CONFIG_X86_PS5
+/* Sony's VRR timing SDP (39 04): the bridge needs it to follow VRR. */
+static void dm_ps5_set_vrr_sdp(struct dc_stream_state *stream)
+{
+	const struct dc_crtc_timing *t = &stream->timing;
+	struct dc_info_packet *p = &stream->adaptive_sync_infopacket;
+	u16 f[5];
+	int i;
+
+	f[0] = t->h_total;
+	f[1] = t->h_total - t->h_addressable - t->h_border_left - t->h_border_right -
+	       t->h_front_porch;
+	f[2] = t->h_sync_width;
+	f[3] = t->v_total - t->v_addressable - t->v_border_top - t->v_border_bottom -
+	       t->v_front_porch;
+	f[4] = t->v_sync_width;
+
+	memset(p, 0, sizeof(*p));
+	p->hb0 = 0x39;
+	p->hb1 = 0x04;
+	for (i = 0; i < 5; i++) {
+		p->sb[2 * i] = f[i] >> 8;
+		p->sb[2 * i + 1] = f[i] & 0xff;
+	}
+	p->sb[10] = 0x01;
+	if (t->h_addressable == 2560 && t->v_addressable == 1440) {
+		if (t->pix_clk_100hz >= 2414000 && t->pix_clk_100hz <= 2418000) {
+			p->sb[11] = t->v_front_porch + 1;
+			p->sb[13] = 60;
+		} else if (t->pix_clk_100hz >= 4972000 && t->pix_clk_100hz <= 4978000) {
+			p->sb[11] = t->v_front_porch + 2;
+			p->sb[13] = 120;
+		}
+	}
+	p->valid = true;
+}
 #endif
+
 static void update_freesync_state_on_stream(
 	struct amdgpu_display_manager *dm,
 	struct dm_crtc_state *new_crtc_state,
@@ -10302,6 +10353,11 @@ static void update_freesync_state_on_stream(
 		app_tf,
 		&vrr_infopacket,
 		pack_sdp_v1_3);
+#ifdef CONFIG_X86_PS5
+	/* The bridge sends the sink's FreeSync SPD itself. */
+	if (ps5_hdmi_vrr_enabled() && aconn && dm_ps5_is_hdmi_connector(&aconn->base))
+		vrr_infopacket.valid = false;
+#endif
 
 	new_crtc_state->freesync_vrr_info_changed |=
 		(memcmp(&new_crtc_state->vrr_infopacket,
@@ -11719,12 +11775,28 @@ static int dm_ps5_hdmi_enable(struct dc_stream_state *stream,
 		dm_state = to_dm_connector_state(state);
 		plan = &dm_state->ps5_hdmi_plan;
 		bpc = convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
+		if (!dm_state->ps5_hdmi_plan_valid || plan->generation != generation ||
+		    !drm_mode_match(&plan->mode, &mode, DRM_MODE_MATCH_TIMINGS |
+				    DRM_MODE_MATCH_CLOCK | DRM_MODE_MATCH_FLAGS |
+				    DRM_MODE_MATCH_ASPECT_RATIO) ||
+		    stream->timing.pixel_encoding !=
+		    (plan->config.format == PS5_HDMI_RGB ? PIXEL_ENCODING_RGB :
+		     plan->config.format == PS5_HDMI_444 ? PIXEL_ENCODING_YCBCR444 :
+		plan->config.format == PS5_HDMI_420 ? PIXEL_ENCODING_YCBCR420 :
+		     PIXEL_ENCODING_YCBCR422) ||
+		    (plan->config.format == PS5_HDMI_RGB &&
+		     plan->config.limited != dm_ps5_rgb_limited(stream)) ||
+		    stream->timing.flags.DSC || plan->config.bpc != bpc)
+			return -EINVAL;
+		ret = ps5_hdmi_apply_plan_result(plan, source_vrr, result);
 		if (ret)
 			return ret;
 	} else {
 		enum dc_color_depth depth = stream->timing.display_color_depth;
 		bool yuv422 = stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR422;
 
+		ret = sceHdmiSetVideoConfigResult(&mode, bpc, yuv422, source_vrr,
+						  generation, result);
 		if (ret)
 			return ret;
 	}
@@ -11801,11 +11873,17 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 				}
 				/* Init failures are logged; the video setup result decides. */
 				{
+					int init_error = sceHdmiInitVideoConfig();
+
+					/* Retry fixed only after a clean follow reset. */
+					dm_new_crtc_state->ps5_hdmi_setup_error =
+						ps5_hdmi_vrr_failed() ? init_error : 0;
 				}
 			}
 		}
 	}
 #endif
+
 	dm_state = dm_atomic_get_new_state(state);
 	if (dm_state && dm_state->context) {
 		dc_state = dm_state->context;
@@ -11833,6 +11911,22 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_state *state)
 				struct dm_connector_state *conn =
 					to_dm_connector_state(new_con_state);
 				int error = dm_new_crtc_state->ps5_hdmi_setup_error;
+				struct ps5_hdmi_setup_result result = { 0 };
+				u32 generation = ps5_hdmi_connection_generation();
+
+				if (conn->ps5_hdmi_recovery)
+					generation = conn->ps5_hdmi_recovery->status.generation;
+
+				if (!dm_ps5_recovery_start(conn))
+					error = -ECANCELED;
+				if (!error)
+					error = dm_ps5_hdmi_enable(dm_new_crtc_state->stream,
+								   new_con_state,
+								   dm_new_crtc_state->vrr_supported,
+								   generation,
+								   &result);
+				dm_ps5_recovery_complete(conn, dm_new_crtc_state->stream,
+							 error, &result);
 				if (error) {
 					set_bit(drm_crtc_index(crtc), &ps5_frl_fallback_crtcs);
 					mod_delayed_work(system_dfl_wq, &ps5_frl_fallback_work, 0);
@@ -12328,9 +12422,25 @@ static void get_freesync_config_for_crtc(
 	 * stream created by this commit is not validated without it.
 	 */
 #ifdef CONFIG_X86_PS5
+	if (new_crtc_state->vrr_supported && ps5_hdmi_vrr_enabled() &&
+	    dm_ps5_is_hdmi_connector(new_con_state->base.connector)) {
+		if (ps5_hdmi_vrr_allowed(&new_crtc_state->base.adjusted_mode))
+			dm_ps5_set_vrr_sdp(new_crtc_state->stream);
+		else
+			new_crtc_state->vrr_supported = false;
+	}
 #endif
+
 #ifdef CONFIG_X86_PS5
+	if (ps5_hdmi_vrr_enabled() && dm_ps5_is_hdmi_connector(new_con_state->base.connector) &&
+	    !new_crtc_state->vrr_supported) {
+		new_crtc_state->stream->ignore_msa_timing_param = false;
+		memset(&new_crtc_state->stream->adaptive_sync_infopacket, 0,
+		       sizeof(new_crtc_state->stream->adaptive_sync_infopacket));
+	}
 #endif
+
+
 	new_crtc_state->stream->allow_freesync = new_crtc_state->vrr_supported;
 
 	if (new_crtc_state->vrr_supported) {
@@ -12435,6 +12545,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 	struct amdgpu_dm_connector *aconnector = NULL;
 	struct drm_connector_state *drm_new_conn_state = NULL, *drm_old_conn_state = NULL;
 	struct dm_connector_state *dm_new_conn_state = NULL, *dm_old_conn_state = NULL;
+	bool force_fixed_retry = false;
 
 	new_stream = NULL;
 
@@ -12446,7 +12557,18 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 		aconnector = to_amdgpu_dm_connector(connector);
 
 #ifdef CONFIG_X86_PS5
+	if (connector && dm_ps5_is_hdmi_connector(connector)) {
+		const struct drm_connector_state *retry_state =
+			drm_atomic_get_new_connector_state(state, connector);
+
+		force_fixed_retry = retry_state &&
+			to_dm_connector_state(retry_state)->ps5_hdmi_recovery_commit &&
+			ps5_hdmi_vrr_failed();
+		if (force_fixed_retry)
+			new_crtc_state->mode_changed = true;
+	}
 #endif
+
 	/* TODO This hack should go away */
 	if (connector && enable) {
 		/* Make sure fake sink is created in plug-in scenario */
@@ -12491,8 +12613,13 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 			struct drm_display_mode mode;
 
 			dm_ps5_mode_from_timing(&new_stream->timing, &mode);
+			/* Recovery must not trade HDR depth; user requests keep their own. */
+			if (dm_new_conn_state->ps5_hdmi_recovery_commit &&
+			    dm_ps5_hdr_requested(drm_new_conn_state) &&
+			    new_stream->timing.display_color_depth < COLOR_DEPTH_101010) {
 				ret = -EINVAL;
 				goto fail;
+			}
 			if (!isHdmiModeValid(&mode, &connector->display_info,
 					     amdgpu_force_1080p)) {
 				drm_dbg_kms(adev_to_drm(adev),
@@ -12527,12 +12654,12 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 		 * TODO: Refactor this function to allow this check to work
 		 * in all conditions.
 		 */
-		if (amdgpu_freesync_vid_mode &&
+		if (!force_fixed_retry && amdgpu_freesync_vid_mode &&
 		    dm_new_crtc_state->stream &&
 		    is_timing_unchanged_for_freesync(new_crtc_state, old_crtc_state))
 			goto skip_modeset;
 
-		if (dm_new_crtc_state->stream &&
+		if (!force_fixed_retry && dm_new_crtc_state->stream &&
 		    dc_is_stream_unchanged(new_stream, dm_old_crtc_state->stream) &&
 		    dc_is_stream_scaling_unchanged(new_stream, dm_old_crtc_state->stream)) {
 			new_crtc_state->mode_changed = false;
@@ -12568,7 +12695,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 		}
 
 		/* Now check if we should set freesync video mode */
-		if (amdgpu_freesync_vid_mode && dm_new_crtc_state->stream &&
+		if (!force_fixed_retry && amdgpu_freesync_vid_mode && dm_new_crtc_state->stream &&
 		    dc_is_stream_unchanged(new_stream, dm_old_crtc_state->stream) &&
 		    dc_is_stream_scaling_unchanged(new_stream, dm_old_crtc_state->stream) &&
 		    is_timing_unchanged_for_freesync(new_crtc_state,
@@ -12581,7 +12708,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 			set_freesync_fixed_config(dm_new_crtc_state);
 
 			goto skip_modeset;
-		} else if (amdgpu_freesync_vid_mode && aconnector &&
+		} else if (!force_fixed_retry && amdgpu_freesync_vid_mode && aconnector &&
 			   is_freesync_video_mode(&new_crtc_state->mode,
 						  aconnector)) {
 			struct drm_display_mode *high_mode;
@@ -14290,7 +14417,39 @@ static int parse_hdmi_amd_vsdb(struct amdgpu_dm_connector *aconnector,
 }
 
 #ifdef CONFIG_X86_PS5
+/* No DMUB EDID parser on PS5: read the FreeSync range from the AMD VSDB. */
+static void dm_ps5_parse_vrr_range(const struct edid *edid, unsigned int *amd_min,
+				   unsigned int *amd_max)
+{
+	const u8 *ext, *db;
+	int i, off, end, len;
+
+	*amd_min = *amd_max = 0;
+	if (!edid)
+		return;
+	for (i = 0; i < edid->extensions; i++) {
+		ext = (const u8 *)edid + EDID_LENGTH * (i + 1);
+		end = ext[2];
+		if (ext[0] != CEA_EXT || end < 4 || end > EDID_LENGTH - 1)
+			continue;
+		for (off = 4; off < end; off += 1 + len) {
+			db = ext + off;
+			len = db[0] & 0x1f;
+			if (off + 1 + len > end)
+				break;
+			if (db[0] >> 5 == 3 && len >= 7 &&
+			    db[1] == 0x1a && !db[2] && !db[3]) {
+				if ((db[5] & 0x01) && db[6] && db[7] > db[6]) {
+					*amd_min = db[6];
+					*amd_max = db[7];
+				}
+			}
+		}
+	}
+}
 #endif
+
+
 /**
  * amdgpu_dm_update_freesync_caps - Update Freesync capabilities
  *
@@ -14314,6 +14473,9 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 	struct amdgpu_hdmi_vsdb_info vsdb_info = {0};
 	const struct edid *edid;
 	bool freesync_capable = false;
+#ifdef CONFIG_X86_PS5
+	unsigned int ps5_min_hz = 0, ps5_max_hz = 0;
+#endif
 	enum adaptive_sync_type as_type = ADAPTIVE_SYNC_TYPE_NONE;
 
 	if (!connector->state) {
@@ -14402,8 +14564,36 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 	}
 
 #ifdef CONFIG_X86_PS5
+	if (ps5_hdmi_vrr_enabled() && dm_ps5_is_hdmi_connector(connector)) {
+		struct drm_monitor_range_info *range = &connector->display_info.monitor_range;
+		unsigned int amd_min, amd_max;
+
+		dm_ps5_parse_vrr_range(edid, &amd_min, &amd_max);
+		ps5_min_hz = amd_min;
+		ps5_max_hz = amd_max;
+		/* Do not use an HDMI Forum-only range for the bridge. */
+		freesync_capable = amd_min && amd_max > amd_min + 10;
+		if (freesync_capable) {
+			amdgpu_dm_connector->min_vfreq = amd_min;
+			amdgpu_dm_connector->max_vfreq = amd_max;
+			range->min_vfreq = amdgpu_dm_connector->min_vfreq;
+			range->max_vfreq = amdgpu_dm_connector->max_vfreq;
+		} else {
+			amdgpu_dm_connector->min_vfreq = 0;
+			amdgpu_dm_connector->max_vfreq = 0;
+			range->min_vfreq = 0;
+			range->max_vfreq = 0;
+		}
+	}
 #endif
+
+
 update:
+#ifdef CONFIG_X86_PS5
+	if (ps5_hdmi_vrr_enabled() && dm_ps5_is_hdmi_connector(connector))
+		ps5_hdmi_vrr_set_caps(freesync_capable ? ps5_min_hz : 0,
+				      freesync_capable ? ps5_max_hz : 0);
+#endif
 	if (dm_con_state)
 		dm_con_state->freesync_capable = freesync_capable;
 

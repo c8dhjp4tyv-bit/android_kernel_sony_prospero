@@ -5800,6 +5800,12 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
 	if (amdgpu_gpu_recovery == 0)
 		goto disabled;
 
+#ifdef CONFIG_X86_PS5
+	/* No PSP/SMU reset on PS5; only per-queue reset works. */
+	if (amdgpu_gpu_recovery == -1 && adev->asic_type == CHIP_CYAN_SKILLFISH)
+		goto disabled;
+#endif
+
 	/* Skip soft reset check in fatal error mode */
 	if (!amdgpu_ras_is_poison_mode_supported(adev))
 		return true;
