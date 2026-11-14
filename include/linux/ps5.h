@@ -264,6 +264,7 @@ void ps5_mp1_viola_init(void);
 void mp1_viola_enable_wgps(void);
 int ps5_mp1_query_gfxclk(u32 *mhz);
 int ps5_mp1_request_gfxclk(u32 mhz);
+unsigned int ps5_mp1_gfxclk_seq(void);
 
 /* PS5 Pro GPU (Viola); Sony's kernel matches both IDs. */
 static inline bool ps5_is_viola(u16 device)

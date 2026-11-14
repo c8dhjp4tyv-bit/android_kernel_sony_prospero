@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/mutex.h>
+#include <linux/sched/task.h>
 #include <linux/device.h>
 #include <linux/workqueue.h>
 #include <linux/atomic.h>
@@ -116,14 +117,21 @@ static int play_start(struct ps5_buzzer_step *steps, u32 nsteps)
 	return 0;
 }
 
+/* play_fn takes play_lock to exit, so stop it without holding it. */
 static int play_stop(void)
 {
+	struct task_struct *t;
+
 	mutex_lock(&play_lock);
-	if (play_thread) {
-		kthread_stop(play_thread);
-		play_thread = NULL;
-	}
+	t = play_thread;
+	if (t)
+		get_task_struct(t);
 	mutex_unlock(&play_lock);
+
+	if (t) {
+		kthread_stop(t);
+		put_task_struct(t);
+	}
 	return 0;
 }
 

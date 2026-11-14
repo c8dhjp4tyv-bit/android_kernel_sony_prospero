@@ -434,8 +434,14 @@ static void gbe_set_rx_mode(struct net_device *dev)
 	gbe_clr(p, GBE_REG_MODE, GBE_MODE_PROMISC);
 
 	if (dev->flags & IFF_ALLMULTI) {
-		for (i = 0; i < GBE_MC_HASH_BITS; i++)
+		for (i = 0; i < GBE_MC_HASH_BITS; i++) {
 			gbe_wr(p, GBE_REG_MC_HASH, GBE_MC_HASH_SET | i);
+			if (readl_poll_timeout_atomic(p->base + GBE_REG_MC_HASH, val,
+						      !(val & GBE_MC_HASH_BUSY), 1, 10000)) {
+				netdev_warn(dev, "mc hash set timeout\n");
+				break;
+			}
+		}
 		return;
 	}
 

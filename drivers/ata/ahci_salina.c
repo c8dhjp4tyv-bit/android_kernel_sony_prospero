@@ -114,7 +114,7 @@ static int salina_ahci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	struct salina_ahci *sa;
 	unsigned int abar, n_ports;
 	u32 chip_id;
-	u8 state;
+	u8 state = 0;
 	int rc;
 
 	if (!spcie_is_initialized()) {
@@ -222,7 +222,10 @@ static int salina_ahci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 		 "Salina SATA up (chip %#x, devid %#x, BAR%u, port_off %#x, %u ports)\n",
 		 sa->phy.chip_id, sa->phy.devid, abar, sa->phy.port_off, n_ports);
 
-	return ahci_host_activate(host, &salina_ahci_sht);
+	rc = ahci_host_activate(host, &salina_ahci_sht);
+	if (rc)
+		goto err_glue;
+	return 0;
 
 err_glue:
 	salina_glue_unmap(sa);
@@ -254,7 +257,6 @@ static int salina_ahci_suspend(struct device *dev)
 	struct ahci_host_priv *hpriv;
 	void __iomem *mmio;
 	u32 ctl;
-	int rc;
 
 	if (!host)
 		return 0;
@@ -267,9 +269,7 @@ static int salina_ahci_suspend(struct device *dev)
 	writel(ctl, mmio + HOST_CTL);
 	readl(mmio + HOST_CTL);
 
-	rc = ata_host_suspend(host, PMSG_SUSPEND);
-	if (rc)
-		return rc;
+	ata_host_suspend(host, PMSG_SUSPEND);
 
 	pci_save_state(pdev);
 	pci_set_power_state(pdev, PCI_D3hot);

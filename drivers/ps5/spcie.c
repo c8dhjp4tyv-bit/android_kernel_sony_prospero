@@ -54,9 +54,12 @@ struct spcie_icc_dev {
 	u16 icc_send_xtn_id;
 	u8 notification[ICC_MSG_MAX_SIZE];
 	u16 notification_length;
+	spinlock_t reply_lock;	/* reply, reply_length, reply_ready */
 	u8 reply[ICC_MSG_MAX_SIZE];
 	u16 reply_length;
 	bool reply_ready;
+	bool late;		/* a query timed out, its reply may still come */
+	bool polled;		/* interrupt masked for shutdown */
 };
 
 struct spcie_dev {
@@ -133,49 +136,101 @@ static int icc_send(u8 *query)
 	return 0;
 }
 
-int icc_query(u8 *query, u8 *reply)
-{
-	struct icc_msg *msg;
-	u16 checksum, expected;
-	int ret;
+static irqreturn_t icc_interrupt(int irq, void *dev);
 
-	mutex_lock(&icc_dev->lock);
+/* Wait for the reply by polling, left in ms. */
+static unsigned long icc_poll_reply(unsigned long left)
+{
+	unsigned long flags;
+
+	for (; left; left--) {
+		local_irq_save(flags);
+		icc_interrupt(-1, icc_dev);
+		local_irq_restore(flags);
+		if (READ_ONCE(icc_dev->reply_ready))
+			break;
+		mdelay(1);
+	}
+	return left;
+}
+
+static int icc_xfer(u8 *query, u8 *reply, bool poll)
+{
+	struct icc_msg *msg = (struct icc_msg *)query;
+	unsigned long left, flags;
+	u16 checksum, expected, id, len;
 
 	icc_dev->reply_ready = false;
 
 	icc_send(query);
+	id = msg->id;
 
-	ret = wait_event_timeout(icc_dev->wq, icc_dev->reply_ready,
-		msecs_to_jiffies(ICC_TIMEOUT_MSECS));
-	if (ret == 0) {
-		dev_err(&icc_dev->pdev->dev, "timeout\n");
-		mutex_unlock(&icc_dev->lock);
-		return -ETIMEDOUT;
+	left = poll ? ICC_TIMEOUT_MSECS : msecs_to_jiffies(ICC_TIMEOUT_MSECS);
+	for (;;) {
+		if (poll)
+			left = icc_poll_reply(left);
+		else
+			left = wait_event_timeout(icc_dev->wq, icc_dev->reply_ready, left);
+		if (!left) {
+			dev_err(&icc_dev->pdev->dev, "timeout\n");
+			icc_dev->late = true;
+			return -ETIMEDOUT;
+		}
+
+		spin_lock_irqsave(&icc_dev->reply_lock, flags);
+		icc_dev->reply_ready = false;
+		len = icc_dev->reply_length;
+		memcpy(reply, icc_dev->reply, len);
+		spin_unlock_irqrestore(&icc_dev->reply_lock, flags);
+
+		if (len < sizeof(*msg))
+			return -EPROTO;
+		msg = (struct icc_msg *)reply;
+		/* After a timeout, the next reply may be for the earlier query. */
+		if (msg->id == id || !icc_dev->late)
+			break;
+		dev_warn(&icc_dev->pdev->dev, "dropped late reply %#x\n", msg->id);
+		icc_dev->late = false;
 	}
 
-	if (icc_dev->reply_length < sizeof(*msg)) {
-		mutex_unlock(&icc_dev->lock);
-		return -EPROTO;
-	}
-	memcpy(reply, icc_dev->reply, icc_dev->reply_length);
-
-	msg = (struct icc_msg *)reply;
 	if (msg->length < sizeof(*msg) ||
-	    msg->length > icc_dev->reply_length) {
-		mutex_unlock(&icc_dev->lock);
+	    msg->length > len)
 		return -EPROTO;
-	}
 	expected = msg->checksum;
 	msg->checksum = 0;
 	checksum = icc_checksum(msg);
 	if (checksum != expected) {
 		dev_err(&icc_dev->pdev->dev, "checksum mismatch\n");
-		mutex_unlock(&icc_dev->lock);
 		return -EINVAL;
 	}
 
-	mutex_unlock(&icc_dev->lock);
 	return 0;
+}
+
+/*
+ * Power-off and reboot run after shutdown masked the interrupt, emergency
+ * restart with IRQs off: poll there, and send anyway if the lock stays
+ * taken for 2 s.
+ */
+int icc_query(u8 *query, u8 *reply)
+{
+	bool poll = irqs_disabled() || READ_ONCE(icc_dev->polled);
+	bool locked = true;
+	int i, ret;
+
+	if (!poll) {
+		mutex_lock(&icc_dev->lock);
+	} else {
+		for (i = 0; i < 2000 && !mutex_trylock(&icc_dev->lock); i++)
+			mdelay(1);
+		locked = i < 2000;
+	}
+
+	ret = icc_xfer(query, reply, poll);
+
+	if (locked)
+		mutex_unlock(&icc_dev->lock);
+	return ret;
 }
 EXPORT_SYMBOL(icc_query);
 
@@ -535,6 +590,11 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 
 	while (1) {
 		intr_status = readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
+		/* Polled with the interrupt masked: EMW still shows a message. */
+		if (!intr_status && irq < 0 && readw(icc_dev->icc_base + ICC_REG_EMW)) {
+			intr_status = ICC_SEND;
+			irq = 0;
+		}
 		if (!intr_status)
 			break;
 
@@ -559,6 +619,7 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 
 				icc_notification_handler(msg->service_id, icc_dev->notification);
 			} else if (msg->msg_type & ICC_MSG_TYPE_REPLY) {
+				spin_lock(&icc_dev->reply_lock);
 				icc_dev->reply_length =
 					clamp_t(u16, msg->length, sizeof(*msg), ICC_MSG_MAX_SIZE);
 				memcpy(icc_dev->reply, msg, icc_dev->reply_length);
@@ -571,9 +632,10 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 				writel(ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_DOORBELL);
 
 				icc_dev->reply_ready = true;
+				spin_unlock(&icc_dev->reply_lock);
 				wake_up(&icc_dev->wq);
 			} else {
-				dev_err(&icc_dev->pdev->dev, "unknown query\n");
+				dev_err_ratelimited(&icc_dev->pdev->dev, "unknown query\n");
 			}
 		}
 	}
@@ -625,7 +687,7 @@ static int spcie_power_button_init(struct spcie_icc_dev *icc_dev)
 
 static void spcie_power_button_remove(struct spcie_icc_dev *icc_dev)
 {
-	input_free_device(icc_dev->idev);
+	input_unregister_device(icc_dev->idev);
 }
 
 static int spcie_icc_init(struct spcie_dev *sdev)
@@ -644,6 +706,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	INIT_WORK(&icc_notification_work, icc_notification_work_func);
 
 	mutex_init(&icc_dev->lock);
+	spin_lock_init(&icc_dev->reply_lock);
 	init_waitqueue_head(&icc_dev->wq);
 
 	icc_dev->icc_doorbell_base = sdev->bar2 + ICC_DOORBELL_OFFSET;
@@ -660,7 +723,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	vector = pci_irq_vector(sdev->pdev, SPCIE_SUBFUNC_ICC);
 	ret = devm_request_irq(&sdev->pdev->dev, vector, icc_interrupt, 0, "icc", icc_dev);
 	if (ret)
-		return ret;
+		goto err_button;
 
 	/* Enable IRQs */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
@@ -676,7 +739,7 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 	enable_irq(vector);
 
 	/* Set DMI info */
-	static char hw_model[32] = {0}, hw_info[32] = {0};
+	static char hw_model[0x21] = {0}, hw_info[32] = {0};
 	if (icc_nvs_read(2, 0x30, 0x20, hw_model) == 0) {
 		dmi_set_system_info(DMI_PRODUCT_VERSION, hw_model);
 	}
@@ -701,9 +764,13 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 	ret = misc_register(&icc_misc_device);
 	if (ret)
-		return ret;
+		goto err_button;
 
 	return 0;
+
+err_button:
+	spcie_power_button_remove(icc_dev);
+	return ret;
 }
 
 static int spcie_icc_remove(struct spcie_dev *sdev)
@@ -721,8 +788,11 @@ static int spcie_icc_shutdown(struct spcie_dev *sdev)
 {
 	icc_fan_change_servo_pattern(0);
 
-	/* Disable IRQs */
+	/* Disable IRQs, power-off and reboot poll */
+	mutex_lock(&icc_dev->lock);
 	writel(0, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
+	WRITE_ONCE(icc_dev->polled, true);
+	mutex_unlock(&icc_dev->lock);
 
 	return 0;
 }
@@ -934,7 +1004,8 @@ static int spcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		chip_name = "Salina2";
 		spcie_chip_revision_id = 0x120000;
 	} else {
-		panic("unknown subsys %08x\n", chip_revision);
+		dev_err(&pdev->dev, "unknown subsys %08x\n", chip_revision);
+		return -ENODEV;
 	}
 
 	switch (chip_revision & 0xffff) {
@@ -944,7 +1015,8 @@ static int spcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	case 0x201: rev_name = "B1"; break;
 	case 0x300: rev_name = "C0"; break;
 	default:
-		panic("unknown subsys %08x\n", chip_revision);
+		dev_warn(&pdev->dev, "unknown revision %08x\n", chip_revision);
+		rev_name = "unknown";
 	}
 
 	spcie_chip_revision_id |= (chip_revision & 0xffff);
@@ -1007,6 +1079,8 @@ static struct pci_driver spcie_driver = {
 	.probe		= spcie_probe,
 	.remove		= spcie_remove,
 	.shutdown	= spcie_shutdown,
+	/* fan, rtc, xhci and others use icc and pervasive0 without a reference */
+	.driver.suppress_bind_attrs = true,
 };
 
 module_pci_driver(spcie_driver);

@@ -44,6 +44,7 @@ struct ps5_gpufreq {
 	int limit;		/* thermal limit, MHz */
 	int max_mhz;
 	int mhz;		/* clock set, 0 if unknown */
+	unsigned int seq;	/* ps5_mp1_gfxclk_seq() for mhz */
 	bool opp_only;		/* SMU rejected a clock between OPPs */
 	bool stopped;
 };
@@ -92,9 +93,15 @@ static void ps5_gpufreq_apply(struct ps5_gpufreq *gf)
 {
 	int want = gf->want / HZ_PER_MHZ;
 	int mhz = min(want, gf->limit);
+	unsigned int seq = ps5_mp1_gfxclk_seq();
 	int ret;
 
 	lockdep_assert_held(&gf->lock);
+	/* Boost changed the clock: set it again. */
+	if (gf->seq != seq) {
+		gf->seq = seq;
+		gf->mhz = 0;
+	}
 	if (gf->opp_only && mhz < want) {
 		unsigned long f = mhz * HZ_PER_MHZ;
 		struct dev_pm_opp *opp = dev_pm_opp_find_freq_floor(gf->dev, &f);

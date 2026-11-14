@@ -2,6 +2,7 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/atomic.h>
 #include <linux/module.h>
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
@@ -441,17 +442,15 @@ static const struct bapm_param_set bapm_param_set_3 = {
 static u32 pcirc_smn_read(u32 reg)
 {
 	u32 val = 0;
-	if (amd_smn_read(0, reg, &val)) {
-		panic("amd_smn_read failed");
-	}
+	if (amd_smn_read(0, reg, &val))
+		pr_err_ratelimited("smn read %#x failed\n", reg);
 	return val;
 }
 
 static void pcirc_smn_write(u32 reg, u32 val)
 {
-	if (amd_smn_write(0, reg, val)) {
-		panic("amd_smn_write failed");
-	}
+	if (amd_smn_write(0, reg, val))
+		pr_err_ratelimited("smn write %#x failed\n", reg);
 }
 
 /* init, amdgpu, gpufreq, sleep and ioctls all send: one at a time. */
@@ -798,8 +797,18 @@ void ps5_mp1_viola_init(void)
 }
 EXPORT_SYMBOL(ps5_mp1_viola_init);
 
+/* Boost moves the GPU clock behind ps5-gpufreq. */
+static atomic_t mp1_gfxclk_seq;
+
+unsigned int ps5_mp1_gfxclk_seq(void)
+{
+	return atomic_read(&mp1_gfxclk_seq);
+}
+
 static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
+	int ret;
+
 	switch (cmd) {
 	case MP1_BOOST_ENTER:
 	{
@@ -809,11 +818,15 @@ static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		params[2] = (GPU_MHZ_MIN << 16) | CPU_MHZ_MIN;
 		params[3] = (GPU_MHZ_MAX << 16) | CPU_MHZ_MAX;
 		params[4] = 0x25c6a3c8;
-		return mp1_universal_mode_enter(params);
+		ret = mp1_universal_mode_enter(params);
+		atomic_inc(&mp1_gfxclk_seq);
+		return ret;
 	}
 
 	case MP1_BOOST_EXIT:
-		return mp1_universal_mode_exit();
+		ret = mp1_universal_mode_exit();
+		atomic_inc(&mp1_gfxclk_seq);
+		return ret;
 
 	case MP1_GET_SMU_VERSION:
 		return mp1_query(arg, PPSMC_MSG_GetSmuVersion);

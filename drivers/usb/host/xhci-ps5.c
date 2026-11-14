@@ -57,7 +57,6 @@ static int dev_ioremap_bar(struct pci_dev *dev, int bar_nr, resource_size_t min_
     *bar = ioremap(start, min_size);
     if (!*bar) {
         pr_err("Could not ioremap memory\n");
-        release_mem_region(start, min_size);
         return -ENOMEM;
     }
 
@@ -332,7 +331,7 @@ int xhci_salina_init(struct pci_dev *pdev) {
     salina_xhci.revision = spcie_get_chip_id();
     if (salina_xhci.revision!=0x110000 && salina_xhci.revision!=0x120000) {
         dev_warn(&pdev->dev, "PS5 Salina revision unknown %08x\n", salina_xhci.revision);
-        return ENODEV;
+        return -ENODEV;
     }
 
     ret = init_bar(pdev);
@@ -455,7 +454,7 @@ static void salina_xhci_poll_fn(struct work_struct *w)
         goto resched;
 
     if (!spin_trylock_irqsave(&xhci->lock, flags)) {
-        printk(KERN_INFO "Salina poller: lock busy, rescheduling\n");
+        pr_debug("Salina poller: lock busy, rescheduling\n");
         goto resched;
     }
 
