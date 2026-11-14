@@ -367,7 +367,10 @@ static void gmc_v10_0_flush_gpu_tlb_pasid(struct amdgpu_device *adev,
 					  bool all_hub, uint32_t inst)
 {
 	uint16_t queried;
-	int vmid, i;
+	int vmid, i, matched = 0;
+	/* Every GFX1013 device: hw_init turns off KIQ PASID flushes for all. */
+	bool gfx1013_pasid_path =
+		amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 3);
 
 	for (vmid = 1; vmid < AMDGPU_NUM_VMID; vmid++) {
 		bool valid;

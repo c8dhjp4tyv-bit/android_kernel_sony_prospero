@@ -80,6 +80,7 @@ static int sfc_read(unsigned int domain, unsigned int bus, unsigned int rid,
 		raw_pci_write(domain, bus, 0, 0xd00, 4, (busno << 24) | (slot << 19) | (func << 16) | (reg & 0xf80));
 		return raw_pci_read(domain, bus, 0, (reg & 0x7f) | 0xf00, len, val);
 	} else {
+		return -EINVAL;
 	}
 }
 
@@ -103,9 +104,11 @@ static int sfc_write(unsigned int domain, unsigned int bus, unsigned int rid,
 		raw_pci_write(domain, bus, 0, 0xd00, 4, (busno << 24) | (slot << 19) | (func << 16) | (reg & 0xf80));
 		return raw_pci_write(domain, bus, 0, (reg & 0x7f) | 0xf00, len, val);
 	} else {
+		return -EINVAL;
 	}
 }
 #endif
+
 static int pci_read(struct pci_bus *bus, unsigned int devfn, int where, int size, u32 *value)
 {
 	int ret;

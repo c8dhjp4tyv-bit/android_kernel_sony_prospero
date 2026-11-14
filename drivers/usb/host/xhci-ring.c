@@ -3151,6 +3151,7 @@ int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
 	int event_loop = 0;
 	int err = 0;
 	u64 temp;
+	unsigned int iters = 0;
 
 	xhci_clear_interrupt_pending(ir);
 
@@ -3192,6 +3193,11 @@ int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
 		inc_deq(xhci, ir->event_ring);
 
 		if (err)
+			break;
+
+		/* Salina: leave the rest of a long burst to the next poll. */
+		if ((xhci->quirks & XHCI_PS5_SALINA_PHY) &&
+		    ++iters >= ir->event_ring->num_segs * TRBS_PER_SEGMENT)
 			break;
 	}
 

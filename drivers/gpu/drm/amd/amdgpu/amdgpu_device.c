@@ -4970,8 +4970,12 @@ fence_driver_init:
 	    (!amdgpu_is_viola(adev) || amdgpu_ps5_viola_fw(adev))) {
 		adev->ps5_gpufreq = ps5_gpufreq_register(adev->dev,
 							 amdgpu_fence_ps5_busy_ns);
+		/* With the Viola SMU, amdgpu pm already has them. */
+		if (!adev->pm.sysfs_initialized && amdgpu_ps5_sensors_init(adev))
+			dev_warn(adev->dev, "PS5 GPU sensors unavailable\n");
 	}
 #endif
+
 	if (IS_ENABLED(CONFIG_PERF_EVENTS))
 		r = amdgpu_pmu_init(adev);
 	if (r)

@@ -1287,8 +1287,10 @@ static void btusb_ps5_iw620_lk_work(struct work_struct *work)
 	struct btusb_data *data = container_of(work, struct btusb_data,
 					       ps5_lk_work);
 
+	if (hci_cmd_sync_submit(data->hdev, btusb_ps5_iw620_lk_sync, NULL, NULL)) {
 		bt_dev_err(data->hdev, "PS5 IW620: could not queue link key reply");
 		memzero_explicit(data->ps5_lk.link_key, sizeof(data->ps5_lk.link_key));
+	}
 }
 
 static int btusb_recv_event_ps5_iw620(struct hci_dev *hdev, struct sk_buff *skb)
