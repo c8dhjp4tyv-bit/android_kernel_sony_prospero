@@ -63,6 +63,10 @@ u32 spcie_pervasive0_4000_read(u32 reg);
 
 int icc_query(u8 *query, u8 *reply);
 
+struct pci_dev;
+int ps5_rtc_register(struct pci_dev *pdev);
+void ps5_rtc_unregister(struct pci_dev *pdev);
+
 void hdmiSystemResume(void);
 int sceHdmiInitVideoConfig(void);
 int sceHdmiSetVideoConfig(const struct drm_display_mode *mode, unsigned int bpc, bool yuv422);
@@ -145,10 +149,25 @@ struct ps5_hdmi_recovery_status {
 
 void ps5_hdmi_recovery_report(const struct ps5_hdmi_recovery_status *status);
 int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan);
+struct ps5_hdmi_setup_result {
+	u32 generation;
+	bool retry_fixed;
+};
+
+int ps5_hdmi_apply_plan_result(const struct ps5_hdmi_plan *plan, bool source_vrr,
+			       struct ps5_hdmi_setup_result *result);
+int sceHdmiSetVideoConfigResult(const struct drm_display_mode *mode,
+				unsigned int bpc, bool yuv422, bool source_vrr,
+				unsigned int generation,
+				struct ps5_hdmi_setup_result *result);
 bool ps5_hdmi_recovery_enabled(void);
 void ps5_hdmi_allm_request(bool game);
 int ps5_hdmi_allm_update(void);
 void ps5_hdmi_allm_queue_update(void);
+bool ps5_hdmi_vrr_enabled(void);
+void ps5_hdmi_vrr_set_caps(unsigned int min_hz, unsigned int max_hz);
+bool ps5_hdmi_vrr_allowed(const struct drm_display_mode *mode);
+bool ps5_hdmi_vrr_failed(void);
 bool ps5_hdmi_plan_connection_failed(const struct ps5_hdmi_plan *plan);
 const char *ps5_hdmi_plan_reason(enum ps5_hdmi_plan_status status);
 
@@ -172,6 +191,8 @@ int getHdmiExtendedModes(void);
 bool isHdmiHdrSupported(void);
 bool isHdmiNative420Supported(void);
 bool isHdmiDeepColorSupported(void);
+unsigned int ps5_hdmi_bpc_limit(const struct drm_display_mode *mode,
+				const struct drm_display_info *info, unsigned int requested);
 
 int icc_nvs_write(u32 partition, u16 offset, u16 length, const void *data);
 int icc_nvs_read(u32 partition, u16 offset, u16 length, void *data);

@@ -164,6 +164,42 @@ static bool edid_hf_allm(const u8 *edid, size_t size)
 	return found;
 }
 
+/* HDMI VRR in the HF-VSDB or HF-SCDB: a nonzero VRRmax at +9 and +10. */
+static bool edid_hf_vrr(const u8 *edid, size_t size)
+{
+	size_t off, i;
+
+	if (size < EDID_LENGTH)
+		return false;
+	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
+		const u8 *blk = edid + off;
+		u8 end = blk[2], sum = 0;
+
+		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
+			continue;
+		for (i = 0; i < EDID_LENGTH; i++)
+			sum += blk[i];
+		if (sum)
+			continue;
+		for (i = 4; i < end; i += 1 + (blk[i] & 31))
+			if (i + 1 + (blk[i] & 31) > end)
+				break;
+		if (i != end)
+			continue;
+		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
+			u8 tag = blk[i] >> 5, len = blk[i] & 31;
+
+			if (((tag == 3 && len >= 3 && blk[i + 1] == 0xd8 &&
+			      blk[i + 2] == 0x5d && blk[i + 3] == 0xc4) ||
+			     (tag == 7 && len >= 1 && blk[i + 1] == 0x79)) &&
+			    len >= 10 && ((blk[i + 9] & 0xc0) || blk[i + 10]))
+				return true;
+		}
+	}
+	return false;
+}
+
 /* Manufacturer ID and product code, for the log. */
 static void edid_vendor(const u8 *edid, char id[4], u16 *product)
 {

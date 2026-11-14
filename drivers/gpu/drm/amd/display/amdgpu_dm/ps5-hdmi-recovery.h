@@ -2,6 +2,7 @@
 #ifndef AMDGPU_DM_PS5_HDMI_RECOVERY_H
 #define AMDGPU_DM_PS5_HDMI_RECOVERY_H
 
+#include <linux/hdmi.h>
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
 #include <drm/drm_connector.h>
@@ -44,8 +45,24 @@ struct dm_ps5_recovery {
 	unsigned int transient_retries;
 	unsigned int tmds_retries;
 	unsigned int rejected_count;
+	bool fixed_retry_used;
+	bool fixed_retry_pending;
 	enum dm_ps5_recovery_state state;
 };
+
+/* EOTF 0 is SDR, not an HDR request. */
+static inline bool dm_ps5_hdr_requested(const struct drm_connector_state *state)
+{
+	const struct drm_property_blob *blob = state->hdr_output_metadata;
+	const struct hdr_output_metadata *metadata;
+
+	if (!blob)
+		return false;
+	if (blob->length != sizeof(*metadata))
+		return true;
+	metadata = blob->data;
+	return metadata->hdmi_metadata_type1.eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
+}
 
 #define PS5_HDMI_RESETUP_WINDOW_MS	10000
 #define PS5_HDMI_RESETUP_DELAY_MS	500
@@ -78,7 +95,8 @@ bool dm_ps5_hdmi_phantom(struct amdgpu_display_manager *dm);
 void dm_ps5_set_hdr_config(const struct drm_connector_state *state);
 bool dm_ps5_recovery_start(struct dm_connector_state *conn);
 void dm_ps5_recovery_complete(struct dm_connector_state *conn,
-			      const struct dc_stream_state *stream, int error);
+			      const struct dc_stream_state *stream, int error,
+			      const struct ps5_hdmi_setup_result *result);
 void dm_ps5_hdmi_resetup_work_func(struct work_struct *work);
 void dm_ps5_frl_fallback_work_func(struct work_struct *work);
 

@@ -70,6 +70,20 @@ static bool dm_ps5_recovery_mode_rejected(struct dm_ps5_recovery *recovery,
 	return rejected;
 }
 
+/* VRR failures get one same-mode retry, even with recovery off. */
+static bool dm_ps5_recovery_keep_mode(struct dm_ps5_recovery *recovery,
+				     const struct drm_display_mode *mode)
+{
+	unsigned long flags;
+	bool fixed;
+
+	spin_lock_irqsave(&recovery->lock, flags);
+	fixed = recovery->fixed_retry_pending;
+	spin_unlock_irqrestore(&recovery->lock, flags);
+	return (fixed || ps5_hdmi_recovery_enabled()) &&
+	       !dm_ps5_recovery_mode_rejected(recovery, mode);
+}
+
 static void dm_ps5_recovery_reject(struct dm_ps5_recovery *recovery,
 				 const struct drm_display_mode *mode,
 				 const struct ps5_hdmi_plan *plan)
@@ -160,7 +174,7 @@ static int dm_ps5_recovery_prepare(struct drm_connector_state *state,
 	recovery->status.requested_width = crtc_state->mode.hdisplay;
 	recovery->status.requested_height = crtc_state->mode.vdisplay;
 	recovery->status.requested_millihz = dm_ps5_mode_millihz(&crtc_state->mode);
-	recovery->status.hdr = blob != NULL;
+	recovery->status.hdr = dm_ps5_hdr_requested(state);
 	dm_ps5_recovery_put(conn->ps5_hdmi_recovery);
 	conn->ps5_hdmi_recovery = recovery;
 	conn->ps5_hdmi_attempt = 0;
@@ -210,23 +224,28 @@ bool dm_ps5_recovery_start(struct dm_connector_state *conn)
 	spin_lock_irqsave(&recovery->lock, flags);
 	start = conn->ps5_hdmi_attempt && conn->ps5_hdmi_attempt == recovery->attempts &&
 		recovery->state == PS5_HDMI_RUNNING;
+	if (start)
+		recovery->fixed_retry_pending = false;
 	spin_unlock_irqrestore(&recovery->lock, flags);
 	dm_ps5_recovery_report(recovery);
 	return start;
 }
 
 void dm_ps5_recovery_complete(struct dm_connector_state *conn,
-			      const struct dc_stream_state *stream, int error)
+			      const struct dc_stream_state *stream, int error,
+			      const struct ps5_hdmi_setup_result *result)
 {
 	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
 	struct drm_display_mode mode, candidate;
 	unsigned long flags;
-	bool same_connection, frl;
+	bool same_connection, frl, vrr_error;
 
 	if (!recovery)
 		return;
 	same_connection = recovery->status.generation == ps5_hdmi_connection_generation();
 	frl = conn->ps5_hdmi_plan_valid && conn->ps5_hdmi_plan.frl;
+	vrr_error = error && result && result->retry_fixed && same_connection &&
+		result->generation == recovery->status.generation;
 	spin_lock_irqsave(&recovery->lock, flags);
 	if (!conn->ps5_hdmi_attempt || conn->ps5_hdmi_attempt != recovery->attempts) {
 		spin_unlock_irqrestore(&recovery->lock, flags);
@@ -239,7 +258,12 @@ void dm_ps5_recovery_complete(struct dm_connector_state *conn,
 		/* A TMDS error retries the same mode; it never lowers the refresh rate. */
 		if (!error)
 			recovery->state = PS5_HDMI_READY;
-		else if (frl || (ps5_hdmi_recovery_enabled() &&
+		else if (vrr_error) {
+			recovery->state = recovery->fixed_retry_used ?
+				PS5_HDMI_EXHAUSTED : PS5_HDMI_FAILED;
+			recovery->fixed_retry_pending = !recovery->fixed_retry_used;
+			recovery->fixed_retry_used = true;
+		} else if (frl || (ps5_hdmi_recovery_enabled() &&
 				 ++recovery->tmds_retries <= PS5_HDMI_TRANSIENT_RETRIES))
 			recovery->state = PS5_HDMI_FAILED;
 		else
@@ -259,7 +283,7 @@ void dm_ps5_recovery_complete(struct dm_connector_state *conn,
 		recovery->status.frl = frl;
 	}
 	spin_unlock_irqrestore(&recovery->lock, flags);
-	if (error && same_connection && frl)
+	if (error && same_connection && frl && !vrr_error)
 		dm_ps5_recovery_reject(recovery, &candidate, &conn->ps5_hdmi_plan);
 	dm_ps5_recovery_report(recovery);
 }

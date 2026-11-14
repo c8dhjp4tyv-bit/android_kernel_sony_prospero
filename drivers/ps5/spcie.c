@@ -968,6 +968,8 @@ static int spcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	spcie_initialized = true;
 
 	pci_set_drvdata(pdev, sdev);
+
+	ps5_rtc_register(pdev);
 	return 0;
 }
 
@@ -975,6 +977,8 @@ static void spcie_remove(struct pci_dev *pdev)
 {
 	struct spcie_dev *sdev = pci_get_drvdata(pdev);
 	if (sdev) {
+		/* The RTC uses ICC: stop it first. */
+		ps5_rtc_unregister(pdev);
 		WRITE_ONCE(spcie_initialized, false);
 		spcie_icc_remove(sdev);
 		icc_dev = NULL;
@@ -986,6 +990,7 @@ static void spcie_shutdown(struct pci_dev *pdev)
 {
 	struct spcie_dev *sdev = pci_get_drvdata(pdev);
 	if (sdev) {
+		ps5_rtc_unregister(pdev);
 		spcie_icc_shutdown(sdev);
 	}
 }

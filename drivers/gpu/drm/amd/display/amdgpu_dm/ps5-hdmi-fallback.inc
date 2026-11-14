@@ -110,8 +110,7 @@ void dm_ps5_frl_fallback_work_func(struct work_struct *work)
 				break;
 			/* After a failed cleanup the plan withholds FRL, so retries use TMDS. */
 			mode = &crtc->state->mode;
-			if (ps5_hdmi_recovery_enabled() &&
-			    !dm_ps5_recovery_mode_rejected(recovery, mode))
+			if (dm_ps5_recovery_keep_mode(recovery, mode))
 				best = mode;
 			if (!best) {
 				list_for_each_entry(mode, &connector->modes, head) {

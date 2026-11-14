@@ -129,8 +129,7 @@ static int frl_send_start(u8 value)
 }
 
 /*
- * 0x7019 bit 6 is set while the IC sends FRL: 43 on a trained link, 00 or 01
- * after a fallback to TMDS.
+ * 0x7019 bit 6 shows the requested FRL state, not training success.
  * Returns the ms waited, or -ETIMEDOUT.
  */
 static int frl_wait_link(unsigned int timeout_ms, u8 *value)
@@ -171,6 +170,7 @@ static int frl_cleanup(void)
 	WRITE_ONCE(hdcp_abort_until, jiffies);
 	mutex_lock(&frl_state_lock);
 	frl_cleanup_failed = first != 0;
+	frl_drop.last_valid = false;
 	mutex_unlock(&frl_state_lock);
 	return first;
 }
@@ -269,8 +269,10 @@ static int frl_upload_hdr(u8 data[], size_t len, unsigned int generation)
 	return i2c_exec();
 }
 
-int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
+int ps5_hdmi_apply_plan_result(const struct ps5_hdmi_plan *plan, bool source_vrr,
+			       struct ps5_hdmi_setup_result *result)
 {
+	struct ps5_hdmi_setup_result unused;
 	const struct drm_display_mode *mode = &plan->mode;
 	struct ps5_hdmi_frl_config config = plan->config;
 	const struct hdmi_drm_infoframe *frame = plan->hdr ? &plan->metadata : NULL;
@@ -280,13 +282,22 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 	struct hdmi_drm_infoframe sdr;
 	unsigned int verify_ms = plan->verify_ms, generation = plan->generation;
 	bool allm;
+	unsigned long started;
+	u32 start_count;
 	int ret, cleanup;
 
+	if (!result)
+		result = &unused;
+	*result = (struct ps5_hdmi_setup_result) { 0 };
 	if (!plan->frl || !frl_plan_valid(plan) ||
 	    plan->rate_mask != BIT(4) || plan->hdcp < 1 || plan->hdcp > 3 ||
 	    (plan->start != 0x02 && plan->start != 0x42) || plan->verify_ms > 10000)
 		return -EINVAL;
+	if (hdmi_ic_type == HDMI_IC_TYPE_VERDE)
+		return verde_apply_plan(plan, source_vrr, result);
 	mutex_lock(&frl_setup_lock);
+	WRITE_ONCE(vrr_setup_pending, ps5_hdmi_vrr_enabled() &&
+		   (source_vrr || ps5_hdmi_vrr_allowed(mode)));
 	if (!frl_output_safe()) {
 		mutex_unlock(&frl_setup_lock);
 		return -EIO;
@@ -343,6 +354,10 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 	/* Keep cleanup armed even if start partially succeeds. */
 	WRITE_ONCE(frl_output_active, true);
 	FRL_STEP(frl_send_start(start));
+	started = jiffies;
+	mutex_lock(&frl_state_lock);
+	start_count = frl_drop_note_start(plan, frl_edid_crc, generation, started);
+	mutex_unlock(&frl_state_lock);
 	WRITE_ONCE(hdcp_abort_until, jiffies + msecs_to_jiffies(HDCP_ABORT_MS));
 	FRL_STEP(FRL_SEND(spd));
 	msleep(1000);
@@ -363,6 +378,8 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 		ret = -ENODEV;
 		goto fail;
 	}
+	/* Set up VRR follow while still muted. */
+	FRL_STEP(vrr_output_started(mode, source_vrr, generation, result));
 	/* An unmute error must take the same recovery path as training errors. */
 	FRL_STEP(sceHdmiDeviceSetVideoMute(0));
 	if (READ_ONCE(frl_recovery))
@@ -381,6 +398,16 @@ int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
 		pr_debug("native FRL: ALLM on\n");
 	pr_info("native FRL: VIC %u, format %u, %u-bit, DP %u kbps, minimum FRL rate %u\n",
 		config.vic, config.format, config.bpc, config.dp_kbps, config.min_rate);
+	mutex_lock(&frl_state_lock);
+	if (frl_edid_valid && generation == frl_sink_generation) {
+		frl_drop.last = *plan;
+		frl_drop.started = started;
+		frl_drop.crc = frl_edid_crc;
+		frl_drop.generation = generation;
+		frl_drop.last_count = start_count;
+		frl_drop.last_valid = true;
+	}
+	mutex_unlock(&frl_state_lock);
 	mutex_unlock(&frl_setup_lock);
 	return 0;
 
@@ -388,10 +415,15 @@ fail:
 	pr_err("native FRL setup failed: %d; leaving video muted\n", ret);
 	/* Always stop the encoder; a failed stop must not permit another FRL start. */
 	cleanup = frl_cleanup();
-	if (generation == frl_get_sink_generation())
-		frl_record_failure(plan, cleanup != 0);
+	frl_finish_failure(plan, result, cleanup);
 	mutex_unlock(&frl_setup_lock);
 	return ret;
+}
+EXPORT_SYMBOL(ps5_hdmi_apply_plan_result);
+
+int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
+{
+	return ps5_hdmi_apply_plan_result(plan, false, NULL);
 }
 EXPORT_SYMBOL(ps5_hdmi_apply_plan);
 
