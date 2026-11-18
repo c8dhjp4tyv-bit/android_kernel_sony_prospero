@@ -84,6 +84,34 @@ static int verde_frl_packet_sequence(const struct ps5_hdmi_plan *plan, bool vrr,
 	return verde_register_sequence(0x8a);
 }
 
+/*
+ * Event 3 carries the sink's BKSV, so it may not come with HDCP off. A
+ * timeout is a failure only after verde_hdcp turned HDCP on.
+ */
+static int verde_wait_link(const struct ps5_hdmi_plan *plan)
+{
+	unsigned long start = jiffies;
+	int mode = READ_ONCE(verde_hdcp_sent);
+	bool up;
+
+	up = wait_for_completion_timeout(&verde_link_up,
+					 msecs_to_jiffies(plan->verify_ms + 1500));
+	if (plan->generation != frl_get_sink_generation())
+		return -ENODEV;
+	if (up) {
+		pr_info("verde FRL: link up (event 3) after %u ms\n",
+			jiffies_to_msecs(jiffies - start));
+		return 0;
+	}
+	if (mode == 0 || mode == 2) {
+		pr_warn("verde FRL: no event 3 %u ms after the start\n", plan->verify_ms + 1500);
+		return -EIO;
+	}
+	pr_info("verde FRL: no event 3 %u ms after the start; HDCP may be off\n",
+		plan->verify_ms + 1500);
+	return 0;
+}
+
 static int verde_apply_plan(const struct ps5_hdmi_plan *plan, bool source_vrr,
 			    struct ps5_hdmi_setup_result *result)
 {
@@ -134,10 +162,17 @@ static int verde_apply_plan(const struct ps5_hdmi_plan *plan, bool source_vrr,
 		ret = -ENODEV;
 		goto out;
 	}
+	reinit_completion(&verde_link_up);
 	i2c_init(0);
 	i2c_mask(0x104, 0x02, 0x02);
 	i2c_cmd_5_3(0x02);
 	ret = i2c_exec();
+	if (ret)
+		goto fail;
+	verde_arm_hotplug_guard();
+	ret = verde_wait_link(plan);
+	if (ret == -ENODEV)
+		goto out;
 	if (ret)
 		goto fail;
 

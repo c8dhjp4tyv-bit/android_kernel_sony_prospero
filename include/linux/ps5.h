@@ -165,6 +165,7 @@ void ps5_hdmi_allm_request(bool game);
 int ps5_hdmi_allm_update(void);
 void ps5_hdmi_allm_queue_update(void);
 bool ps5_hdmi_vrr_enabled(void);
+bool ps5_hdmi_clear_ignore_msa(void);
 void ps5_hdmi_vrr_set_caps(unsigned int min_hz, unsigned int max_hz);
 bool ps5_hdmi_vrr_allowed(const struct drm_display_mode *mode);
 bool ps5_hdmi_vrr_failed(void);
