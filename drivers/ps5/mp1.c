@@ -58,6 +58,7 @@ struct mp1_query {
 #define MP1_C2PMSG_98		0x3b10a88
 
 #define PPSMC_MSG_GetSmuVersion				0x02
+#define PPSMC_MSG_RequestCorePstate			0x0B
 #define PPSMC_MSG_QueryCorePstate			0x0C
 #define PPSMC_MSG_RequestGfxclk				0x0E
 #define PPSMC_MSG_QueryGfxclk				0x0F
@@ -805,13 +806,41 @@ unsigned int ps5_mp1_gfxclk_seq(void)
 	return atomic_read(&mp1_gfxclk_seq);
 }
 
-static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+/*
+ * CPU core P-states (P0 3200 .. P7 800 MHz), for ps5-cpufreq.  core_mask has
+ * one bit per physical core (0..7).  Message 0x0B as found by MassZero0
+ * (ps5-linux-cpuclock).
+ */
+int ps5_mp1_request_core_pstate(u8 core_mask, u8 pstate)
+{
+	struct mp1_msg msg = { .arg = core_mask | ((u32)(pstate & 0xf) << 16) };
+
+	if (!core_mask || pstate > 7)
+		return -EINVAL;
+	return mp1fw_sendmsg(&msg, PPSMC_MSG_RequestCorePstate);
+}
+EXPORT_SYMBOL_GPL(ps5_mp1_request_core_pstate);
+
+int ps5_mp1_query_core_pstate(u8 core, u32 *pstate)
+{
+	struct mp1_msg msg = { .arg = core };
+	int ret;
+
+	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_QueryCorePstate);
+	if (!ret)
+		*pstate = msg.resp_val;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(ps5_mp1_query_core_pstate);
+
+/* Boost (universal mode): CPU 3.2-3.5 GHz, GPU 2.0-2.23 GHz. */
+static bool mp1_boost_on;
+
+int ps5_mp1_set_boost(bool on)
 {
 	int ret;
 
-	switch (cmd) {
-	case MP1_BOOST_ENTER:
-	{
+	if (on) {
 		u32 params[5];
 		params[0] = 0x0;
 		params[1] = 0x449cd;
@@ -819,14 +848,30 @@ static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		params[3] = (GPU_MHZ_MAX << 16) | CPU_MHZ_MAX;
 		params[4] = 0x25c6a3c8;
 		ret = mp1_universal_mode_enter(params);
-		atomic_inc(&mp1_gfxclk_seq);
-		return ret;
+	} else {
+		ret = mp1_universal_mode_exit();
 	}
+	atomic_inc(&mp1_gfxclk_seq);
+	if (!ret)
+		WRITE_ONCE(mp1_boost_on, on);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(ps5_mp1_set_boost);
+
+bool ps5_mp1_boost_enabled(void)
+{
+	return READ_ONCE(mp1_boost_on);
+}
+EXPORT_SYMBOL_GPL(ps5_mp1_boost_enabled);
+
+static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	switch (cmd) {
+	case MP1_BOOST_ENTER:
+		return ps5_mp1_set_boost(true);
 
 	case MP1_BOOST_EXIT:
-		ret = mp1_universal_mode_exit();
-		atomic_inc(&mp1_gfxclk_seq);
-		return ret;
+		return ps5_mp1_set_boost(false);
 
 	case MP1_GET_SMU_VERSION:
 		return mp1_query(arg, PPSMC_MSG_GetSmuVersion);
