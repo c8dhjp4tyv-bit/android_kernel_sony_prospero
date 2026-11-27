@@ -650,6 +650,27 @@ static int ps5_read_sensor(struct smu_context *smu,
 	return 0;
 }
 
+static int ps5_print_clk_levels(struct smu_context *smu,
+				enum smu_clk_type clk_type, char *buf)
+{
+	uint32_t cur_value;
+	int ret, size = 0;
+
+	smu_cmn_get_sysfs_buf(&buf, &size);
+
+	switch (clk_type) {
+	case SMU_SCLK:
+	case SMU_GFXCLK:
+		ret = ps5_get_gfxclk(smu, &cur_value);
+		if (ret)
+			return ret;
+		size += sysfs_emit_at(buf, size, "0: %uMhz *\n", cur_value);
+		return size;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 /* Keep reporting the VBIOS default clocks, as amdgpu did without DPM. */
 static int ps5_get_dpm_ultimate_freq(struct smu_context *smu,
 				     enum smu_clk_type clk_type,
@@ -695,6 +716,7 @@ static bool ps5_is_dpm_running(struct smu_context *smu)
  */
 static const struct pptable_funcs ps5_ppt_funcs = {
 	.read_sensor = ps5_read_sensor,
+	.print_clk_levels = ps5_print_clk_levels,
 	.get_enabled_mask = cyan_skillfish_get_enabled_mask,
 	.is_dpm_running = ps5_is_dpm_running,
 	.get_dpm_ultimate_freq = ps5_get_dpm_ultimate_freq,
@@ -709,6 +731,7 @@ void cyan_skillfish_set_ppt_funcs(struct smu_context *smu)
 #ifdef CONFIG_X86_PS5
 	if (amdgpu_ps5_viola_fw(smu->adev)) {
 		smu->ppt_funcs = &ps5_ppt_funcs;
+		smu->message_map = ps5_message_map;
 		smu->is_apu = true;
 		return;
 	}

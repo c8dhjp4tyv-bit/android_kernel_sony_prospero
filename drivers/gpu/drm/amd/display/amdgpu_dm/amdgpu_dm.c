@@ -39,6 +39,7 @@
 #include "dc/dc_edid_parser.h"
 #include "dc/dc_stat.h"
 #include "dc/dc_state.h"
+#include "dc/link/protocols/link_hpd.h"
 #include "amdgpu_dm_trace.h"
 #include "link/protocols/link_dpcd.h"
 #include "link_service_types.h"
@@ -4264,6 +4265,7 @@ static void amdgpu_dm_ps5_usbc_work(struct work_struct *work)
 	scoped_guard(mutex, &aconnector->hpd_lock) {
 		guard(mutex)(&dm->dc_lock);
 		dc_exit_ips_for_hw_access(dm->dc);
+		native_hpd = link_get_hpd_state_raw(link);
 		if (native_hpd) {
 			WRITE_ONCE(link->ps5_aux_connected, false);
 			dm->ps5_usbc_aux_failures = 0;
@@ -8589,7 +8591,10 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 
 #ifdef CONFIG_X86_PS5
 	/* VERDE: a depth the HDMI side cannot carry gives a black screen. */
+	if (dm_ps5_is_hdmi_connector(connector))
+		requested_bpc = ps5_hdmi_bpc_limit(drm_mode, &connector->display_info, requested_bpc);
 #endif
+
 	do {
 		drm_dbg_kms(connector->dev, "Trying with %d bpc\n", requested_bpc);
 		stream = create_stream_for_sink(connector, drm_mode,
@@ -8607,6 +8612,8 @@ create_validate_stream_for_sink(struct drm_connector *connector,
 			enum dc_color_depth color = stream->timing.display_color_depth;
 			struct ps5_hdmi_plan probe;
 			unsigned int depth;
+
+			depth = convert_dc_color_depth_into_bpc(color);
 
 			if (!dm_state ||
 			    dm_ps5_select_frl_plan(drm_mode, &dm_state->base,
@@ -11793,6 +11800,7 @@ static int dm_ps5_hdmi_enable(struct dc_stream_state *stream,
 			return ret;
 	} else {
 		enum dc_color_depth depth = stream->timing.display_color_depth;
+		unsigned int bpc = convert_dc_color_depth_into_bpc(depth);
 		bool yuv422 = stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR422;
 
 		ret = sceHdmiSetVideoConfigResult(&mode, bpc, yuv422, source_vrr,

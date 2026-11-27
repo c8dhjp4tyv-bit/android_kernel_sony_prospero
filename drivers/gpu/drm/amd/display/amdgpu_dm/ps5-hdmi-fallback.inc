@@ -7,7 +7,7 @@ static int dm_ps5_commit_mode(struct drm_connector *connector,
 {
 	struct drm_device *dev = connector->dev;
 	struct drm_crtc *crtc = connector->state->crtc;
-	struct drm_atomic_commit *state;
+	struct drm_atomic_state *state;
 	struct drm_connector_state *conn_state;
 	struct dm_connector_state *conn;
 	struct drm_crtc_state *crtc_state;
@@ -15,7 +15,7 @@ static int dm_ps5_commit_mode(struct drm_connector *connector,
 	int ret;
 
 	*candidate_rejected = false;
-	state = drm_atomic_commit_alloc(dev);
+	state = drm_atomic_state_alloc(dev);
 	if (!state)
 		return -ENOMEM;
 	state->acquire_ctx = dev->mode_config.acquire_ctx;
@@ -52,7 +52,7 @@ static int dm_ps5_commit_mode(struct drm_connector *connector,
 		*candidate_rejected = true;
 	}
 out:
-	drm_atomic_commit_put(state);
+	drm_atomic_state_put(state);
 	return ret;
 }
 

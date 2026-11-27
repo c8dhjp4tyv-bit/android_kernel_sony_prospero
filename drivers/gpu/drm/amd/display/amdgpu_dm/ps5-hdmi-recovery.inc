@@ -275,7 +275,7 @@ void dm_ps5_recovery_complete(struct dm_connector_state *conn,
 		recovery->status.actual_width = mode.hdisplay;
 		recovery->status.actual_height = mode.vdisplay;
 		recovery->status.actual_millihz = dm_ps5_mode_millihz(&mode);
-		recovery->status.bpc = amdgpu_dm_convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
+		recovery->status.bpc = convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
 		recovery->status.format = stream->timing.pixel_encoding == PIXEL_ENCODING_RGB ?
 			PS5_HDMI_RGB : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR444 ?
 			PS5_HDMI_444 : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR420 ?

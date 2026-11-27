@@ -33,15 +33,30 @@
 #include "link_hpd.h"
 #include "gpio_service_interface.h"
 
-bool link_get_hpd_state(struct dc_link *link)
+/* Raw HPD pin level, without the PS5 logical AUX fallback. */
+bool link_get_hpd_state_raw(struct dc_link *link)
 {
 	uint32_t state = 0;
+
+	if (!link->hpd_gpio)
+		return false;
 
 	dal_gpio_lock_pin(link->hpd_gpio);
 	dal_gpio_get_value(link->hpd_gpio, &state);
 	dal_gpio_unlock_pin(link->hpd_gpio);
 
 	return state;
+}
+
+bool link_get_hpd_state(struct dc_link *link)
+{
+#ifdef CONFIG_X86_PS5
+	/* This is a logical fallback, never a claim that the physical HPD rose. */
+	if (link->ps5_usbc && link->ps5_probe_without_hpd &&
+	    READ_ONCE(link->ps5_aux_connected))
+		return true;
+#endif
+	return link_get_hpd_state_raw(link);
 }
 
 void link_enable_hpd(const struct dc_link *link)

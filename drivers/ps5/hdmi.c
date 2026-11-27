@@ -2602,7 +2602,7 @@ EXPORT_SYMBOL(isHdmiModeStock);
 /* Include 4:2:2 capability from every CTA block. */
 bool isHdmiSink422(const struct drm_display_info *info)
 {
-	return info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422) ||
+	return info->color_formats & DRM_COLOR_FORMAT_YCBCR422 ||
 	       READ_ONCE(sink_cta_422);
 }
 EXPORT_SYMBOL(isHdmiSink422);
@@ -2693,9 +2693,9 @@ ps5_hdmi_select_plan_filtered(const struct drm_display_mode *mode,
 	in.rate = frl_trained_rate;
 	in.rate_max = frl_rate_max;
 	caps.formats = BIT(PS5_HDMI_RGB);
-	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422) || sink_cta_422)
+	if (info->color_formats & DRM_COLOR_FORMAT_YCBCR422 || sink_cta_422)
 		caps.formats |= BIT(PS5_HDMI_422);
-	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444) || sink_cta_444)
+	if (info->color_formats & DRM_COLOR_FORMAT_YCBCR444 || sink_cta_444)
 		caps.formats |= BIT(PS5_HDMI_444);
 	y420_mode = sink_y420_modes[vic];
 	/* The extension-local map and DRM's must both permit 4:2:0 here. */

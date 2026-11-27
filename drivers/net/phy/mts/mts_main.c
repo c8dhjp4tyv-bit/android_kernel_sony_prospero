@@ -690,21 +690,36 @@ static int gbe_open(struct net_device *dev)
 	struct gbe_priv *p = netdev_priv(dev);
 	int ret;
 
-	ret = request_irq(p->irq, gbe_isr, IRQF_SHARED, dev->name, p);
-	if (ret)
-		return ret;
-
 	p->link_up = 0;
 	netif_carrier_off(dev);
 
+	/* bring the chip up with irqs masked before the handler can run */
+	netdev_info(dev, "open: init_hw\n");
 	gbe_init_hw(p);
+	gbe_wr(p, GBE_REG_IMR, GBE_IMR_ALL);
+	netdev_info(dev, "open: rx_fill\n");
 	gbe_rx_fill(p);
+	netdev_info(dev, "open: rings\n");
 	gbe_init_rings_hw(p);
-	napi_enable(&p->napi);
-	netif_start_queue(dev);
+	gbe_wr(p, GBE_REG_IMR, GBE_IMR_ALL);
 
+	napi_enable(&p->napi);
+
+	netdev_info(dev, "open: request_irq %d\n", p->irq);
+	ret = request_irq(p->irq, gbe_isr, IRQF_SHARED, dev->name, p);
+	if (ret) {
+		napi_disable(&p->napi);
+		gbe_stop_dma(p);
+		return ret;
+	}
+	gbe_wr(p, GBE_REG_ISR, gbe_rd(p, GBE_REG_ISR));
+	gbe_wr(p, GBE_REG_IMR, GBE_IMR_NORMAL);
+
+	netif_start_queue(dev);
+	netdev_info(dev, "open: link\n");
 	gbe_link_change(p);
 	schedule_delayed_work(&p->link_poll, HZ);
+	netdev_info(dev, "open: done\n");
 
 	return 0;
 }
