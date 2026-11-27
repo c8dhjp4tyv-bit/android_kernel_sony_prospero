@@ -27,6 +27,9 @@
  * This file owns the creation/destruction of link structure.
  */
 #include "link_factory.h"
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#endif
 #include "link_detection.h"
 #include "link_resource.h"
 #include "link_validation.h"
@@ -631,6 +634,16 @@ static bool construct_phy(struct dc_link *link,
 
 	DC_LOG_DC("BIOS object table - DP_IS_USB_C: %d", link->link_enc->features.flags.bits.DP_IS_USB_C);
 	DC_LOG_DC("BIOS object table - IS_DP2_CAPABLE: %d", link->link_enc->features.flags.bits.IS_DP2_CAPABLE);
+
+#ifdef CONFIG_X86_PS5
+	link->ps5_usbc = link->connector_signal == SIGNAL_TYPE_DISPLAY_PORT &&
+		ps5_usbc_dp_matches_link(link->ddc_hw_inst, link->hpd_src,
+			link->link_id.id == CONNECTOR_ID_USBC ||
+			link->link_enc->features.flags.bits.DP_IS_USB_C);
+	/* Linux 7.1.7 selects physical AUX through the VBIOS DDC pin. */
+	link->ps5_dp_lane_count = ps5_usbc_dp_lane_count();
+	link->ps5_probe_without_hpd = link->ps5_usbc && ps5_usbc_dp_probe_without_hpd();
+#endif
 
 	/* Update link encoder tracking variables. These are used for the dynamic
 	 * assignment of link encoders to streams.

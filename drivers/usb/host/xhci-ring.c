@@ -59,6 +59,8 @@
 #include <linux/dma-mapping.h>
 #include "xhci.h"
 #include "xhci-trace.h"
+#include "xhci-ring.h"
+#include "xhci-ps5.h"
 
 static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 			 u32 field1, u32 field2,
@@ -3143,12 +3145,13 @@ static void xhci_clear_interrupt_pending(struct xhci_interrupter *ir)
  * Handle all OS-owned events on an interrupter event ring. It may drop
  * and reaquire xhci->lock between event processing.
  */
-static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
+int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
 			      bool skip_events)
 {
 	int event_loop = 0;
 	int err = 0;
 	u64 temp;
+	unsigned int iters = 0;
 
 	xhci_clear_interrupt_pending(ir);
 
@@ -3190,6 +3193,11 @@ static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir
 		inc_deq(xhci, ir->event_ring);
 
 		if (err)
+			break;
+
+		/* Salina: leave the rest of a long burst to the next poll. */
+		if ((xhci->quirks & XHCI_PS5_SALINA_PHY) &&
+		    ++iters >= ir->event_ring->num_segs * TRBS_PER_SEGMENT)
 			break;
 	}
 

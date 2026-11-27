@@ -33,6 +33,10 @@
 #include "smu_cmn.h"
 #include "soc15_common.h"
 
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#endif
+
 /*
  * DO NOT use these for err/warn/info/debug messages.
  * Use dev_err, dev_warn, dev_info and dev_dbg instead.
@@ -595,8 +599,144 @@ static const struct pptable_funcs cyan_skillfish_ppt_funcs = {
 	.interrupt_work = smu_v11_0_interrupt_work,
 };
 
+#ifdef CONFIG_X86_PS5
+/*
+ * Viola firmware has no SMU metrics table. Read the gfx clock from the SMU
+ * (QueryGfxclk) and the GPU temperature from Tctl.
+ */
+static int ps5_get_gfxclk(struct smu_context *smu, uint32_t *mhz)
+{
+	return ps5_mp1_query_gfxclk(mhz);
+}
+
+static int ps5_get_gpu_temp(struct smu_context *smu, int *millidegrees)
+{
+	return ps5_soc_temp(millidegrees);
+}
+
+static int ps5_read_sensor(struct smu_context *smu,
+			   enum amd_pp_sensors sensor,
+			   void *data,
+			   uint32_t *size)
+{
+	uint32_t *value = data;
+	int temp, ret;
+
+	if (!data || !size)
+		return -EINVAL;
+
+	switch (sensor) {
+	case AMDGPU_PP_SENSOR_GFX_SCLK:
+		ret = ps5_get_gfxclk(smu, value);
+		if (ret)
+			return ret;
+		*value *= 100;
+		break;
+	case AMDGPU_PP_SENSOR_EDGE_TEMP:
+		ret = ps5_get_gpu_temp(smu, &temp);
+		if (ret)
+			return ret;
+		*value = temp;
+		break;
+	case AMDGPU_PP_SENSOR_GPU_LOAD:
+		*value = amdgpu_fence_ps5_busy_percent(smu->adev);
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	*size = 4;
+
+	return 0;
+}
+
+static int ps5_print_clk_levels(struct smu_context *smu,
+				enum smu_clk_type clk_type, char *buf)
+{
+	uint32_t cur_value;
+	int ret, size = 0;
+
+	smu_cmn_get_sysfs_buf(&buf, &size);
+
+	switch (clk_type) {
+	case SMU_SCLK:
+	case SMU_GFXCLK:
+		ret = ps5_get_gfxclk(smu, &cur_value);
+		if (ret)
+			return ret;
+		size += sysfs_emit_at(buf, size, "0: %uMhz *\n", cur_value);
+		return size;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+/* Keep reporting the VBIOS default clocks, as amdgpu did without DPM. */
+static int ps5_get_dpm_ultimate_freq(struct smu_context *smu,
+				     enum smu_clk_type clk_type,
+				     uint32_t *min,
+				     uint32_t *max)
+{
+	struct amdgpu_device *adev = smu->adev;
+	uint32_t clk;
+
+	switch (clk_type) {
+	case SMU_GFXCLK:
+	case SMU_SCLK:
+		clk = adev->clock.default_sclk / 100;
+		break;
+	case SMU_UCLK:
+	case SMU_MCLK:
+		clk = adev->clock.default_mclk / 100;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	if (!clk)
+		return -EOPNOTSUPP;
+
+	if (min)
+		*min = clk;
+	if (max)
+		*max = clk;
+
+	return 0;
+}
+
+static bool ps5_is_dpm_running(struct smu_context *smu)
+{
+	/* Firmware manages DPM; nothing is enabled by the driver. */
+	return !smu->adev->in_suspend;
+}
+
+/*
+ * Use only callbacks that avoid generic SMU messages; Viola firmware
+ * does not implement the metrics table or feature-mask messages.
+ */
+static const struct pptable_funcs ps5_ppt_funcs = {
+	.read_sensor = ps5_read_sensor,
+	.print_clk_levels = ps5_print_clk_levels,
+	.get_enabled_mask = cyan_skillfish_get_enabled_mask,
+	.is_dpm_running = ps5_is_dpm_running,
+	.get_dpm_ultimate_freq = ps5_get_dpm_ultimate_freq,
+};
+
+/* Empty map makes smu_cmn reject unsupported SMU messages. */
+static const struct cmn2asic_msg_mapping ps5_message_map[SMU_MSG_MAX_COUNT];
+#endif
+
 void cyan_skillfish_set_ppt_funcs(struct smu_context *smu)
 {
+#ifdef CONFIG_X86_PS5
+	if (amdgpu_ps5_viola_fw(smu->adev)) {
+		smu->ppt_funcs = &ps5_ppt_funcs;
+		smu->message_map = ps5_message_map;
+		smu->is_apu = true;
+		return;
+	}
+#endif
+
 	smu->ppt_funcs = &cyan_skillfish_ppt_funcs;
 	smu->message_map = cyan_skillfish_message_map;
 	smu->table_map = cyan_skillfish_table_map;

@@ -3578,41 +3578,82 @@ static const struct soc15_reg_golden golden_settings_gc_10_3_5[] = {
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmUTCL1_CTRL, 0xffbfffff, 0x00a00000)
 };
 
+/*
+ * Cyan Skillfish, common to all variants (BC-250, PS5, PS5 Pro).
+ * GRBM_GFX_INDEX stays first: it makes the writes after it broadcast.
+ */
 static const struct soc15_reg_golden golden_settings_gc_10_0_cyan_skillfish[] = {
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGRBM_GFX_INDEX, 0xffffffff, 0xe0000000),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGE_FAST_CLKS, 0x3fffffff, 0x0000493e),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCGTT_CPF_CLK_CTRL, 0xfcff8fff, 0xf8000100),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCGTT_SPI_CLK_CTRL, 0xff7f0fff, 0x3c000100),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_3, 0xa0000000, 0xa0000000),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_4, 0x00008000, 0x003c8014),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCH_DRAM_BURST_CTRL, 0x00000010, 0x00000017),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCH_PIPE_STEER, 0xffffffff, 0xd8d8d8d8),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCH_VC5_ENABLE, 0x00000003, 0x00000003),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCP_SD_CNTL, 0x800007ff, 0x000005ff),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DEBUG, 0xffffffff, 0x20000000),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DEBUG3, 0xffffffff, 0x00000200),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DEBUG4, 0xffffffff, 0x04800000),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_LAST_OF_BURST_CONFIG, 0xffffffff, 0x03860210),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGB_ADDR_CONFIG, 0x0c1800ff, 0x00000044),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGCR_GENERAL_CNTL, 0x00009d00, 0x00008500),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGCMC_VM_CACHEABLE_DRAM_ADDRESS_END, 0xffffffff, 0x000fffff),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL1_DRAM_BURST_CTRL, 0x00000010, 0x00000017),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL1_PIPE_STEER, 0xfcfcfcfc, 0xd8d8d8d8),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_0, 0x77707770, 0x21302130),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_1, 0x77707770, 0x21302130),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2A_ADDR_MATCH_MASK, 0xffffffff, 0xffffffcf),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_ADDR_MATCH_MASK, 0xffffffff, 0xffffffcf),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_CGTT_SCLK_CTRL, 0x10000000, 0x10000100),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQ_LDS_CLK_CTRL, 0xffffffff, 0xffffffff)
+};
+
+/* BC-250 and PS5 (Oberon), and a PS5 Pro without the Viola firmware. */
+static const struct soc15_reg_golden golden_settings_gc_10_0_oberon[] = {
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_3, 0xa0000000, 0xa0000000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_4, 0x00008000, 0x003c8014),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DEBUG4, 0xffffffff, 0x04800000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGCR_GENERAL_CNTL, 0x00009d00, 0x00008500),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGE_FAST_CLKS, 0x3fffffff, 0x0000493e),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL1_PIPE_STEER, 0xfcfcfcfc, 0xd8d8d8d8),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_0, 0x77707770, 0x21302130),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_1, 0x77707770, 0x21302130),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_CTRL2, 0xfc02002f, 0x9402002f),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_CTRL3, 0x00002188, 0x00000188),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_ENHANCE, 0x08000009, 0x08000009),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_BINNER_EVENT_CNTL_0, 0xcc3fcc03, 0x842a4c02),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_ENHANCE, 0x08000009, 0x08000009),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_LINE_STIPPLE_STATE, 0x0000000f, 0x00000000),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmRMI_SPARE, 0xffff3109, 0xffff3101),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQ_ARB_CONFIG, 0x00000100, 0x00000130),
-	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQ_LDS_CLK_CTRL, 0xffffffff, 0xffffffff),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmTA_CNTL_AUX, 0x00030008, 0x01030000),
 	SOC15_REG_GOLDEN_VALUE(GC, 0, mmUTCL1_CTRL, 0x00800000, 0x00800000)
+};
+
+/* Additional golden registers for PS5 Pro, used only with Viola firmware. */
+static const struct soc15_reg_golden golden_settings_gc_10_0_viola[] = {
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_3, 0xffffffbf, 0xa0000000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmCB_HW_CONTROL_4, 0xffffffff, 0x003c8014),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DEBUG4, 0xffffffff, 0x04900000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DFSM_CONFIG, 0xffffffff, 0x00bb8000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmDB_DFSM_PRIMS_IN_FLIGHT, 0x0000ffff, 0x0000001f),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGCR_GENERAL_CNTL, 0x1ff0ffff, 0x00008500),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGE_FAST_CLKS, 0xffffffff, 0x0493924f),
+	/* Replicated from inspection of stock firmware */
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGE_PC_CNTL, 0x00010000, 0x00010000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGE_PRIV_CONTROL, 0x0001ffff, 0x000181fe),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGFX_PIPE_CONTROL, 0x0003ffff, 0x00010000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL1_PIPE_STEER, 0xffffffff, 0xd8d8d8d8),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_0, 0x77777777, 0x21302130),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2_PIPE_STEER_1, 0x77777777, 0x21302130),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_CTRL2, 0xffffffff, 0x9402002f),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGL2C_CTRL3, 0xffffbfff, 0x00000188),
+	/* Replicated from inspection of stock firmware */
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmGUS_DRAM_COMBINE_RD_WR_EN, 0xffffffff, 0x00000fff),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_BINNER_EVENT_CNTL_0, 0xffffffff, 0x842a4c02),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_BINNER_TIMEOUT_COUNTER, 0xffffffff, 0x00001000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_ENHANCE, 0x3fffffff, 0x08000009),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmPA_SC_LINE_STIPPLE_STATE, 0x0000ff0f, 0x00000000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmRMI_SPARE, 0xffffffff, 0xffff3101),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQ_ARB_CONFIG, 0x00000133, 0x00000130),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQ_CONFIG, 0xeffdff7f, 0x02000010),
+	/* Replicated from inspection of stock firmware */
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmSQC_CONFIG, 0xffffffff, 0x470a2000),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmTA_CNTL_AUX, 0xfff7ffff, 0x0103000a),
+	SOC15_REG_GOLDEN_VALUE(GC, 0, mmUTCL1_CTRL, 0xffffffff, 0x00400000)
 };
 
 static const struct soc15_reg_golden golden_settings_gc_10_3_6[] = {
@@ -3980,6 +4021,14 @@ static void gfx_v10_0_init_golden_registers(struct amdgpu_device *adev)
 		soc15_program_register_sequence(adev,
 						golden_settings_gc_10_0_cyan_skillfish,
 						(const u32)ARRAY_SIZE(golden_settings_gc_10_0_cyan_skillfish));
+		if (amdgpu_ps5_viola_fw(adev))
+			soc15_program_register_sequence(adev,
+							golden_settings_gc_10_0_viola,
+							(const u32)ARRAY_SIZE(golden_settings_gc_10_0_viola));
+		else
+			soc15_program_register_sequence(adev,
+							golden_settings_gc_10_0_oberon,
+							(const u32)ARRAY_SIZE(golden_settings_gc_10_0_oberon));
 		break;
 	case IP_VERSION(10, 3, 6):
 		soc15_program_register_sequence(adev,
@@ -4202,6 +4251,14 @@ static void gfx_v10_0_check_gfxoff_flag(struct amdgpu_device *adev)
 	}
 }
 
+static void gfx_v10_0_patch_ucode(const u8 *data)
+{
+	struct common_firmware_header *hdr;
+	hdr = (struct common_firmware_header *)data;
+	hdr->ucode_array_offset_bytes = cpu_to_le32(le32_to_cpu(hdr->ucode_array_offset_bytes) + 0x100);
+	hdr->ucode_size_bytes = cpu_to_le32(le32_to_cpu(hdr->ucode_size_bytes) - 0x200);
+}
+
 static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 {
 	char fw_name[53];
@@ -4224,6 +4281,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 				   "amdgpu/%s_pfp%s.bin", ucode_prefix, wks);
 	if (err)
 		goto out;
+#ifdef CONFIG_X86_PS5
+	gfx_v10_0_patch_ucode(adev->gfx.pfp_fw->data);
+#endif
 	amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_PFP);
 
 	err = amdgpu_ucode_request(adev, &adev->gfx.me_fw,
@@ -4231,6 +4291,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 				   "amdgpu/%s_me%s.bin", ucode_prefix, wks);
 	if (err)
 		goto out;
+#ifdef CONFIG_X86_PS5
+	gfx_v10_0_patch_ucode(adev->gfx.me_fw->data);
+#endif
 	amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_ME);
 
 	err = amdgpu_ucode_request(adev, &adev->gfx.ce_fw,
@@ -4238,6 +4301,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 				   "amdgpu/%s_ce%s.bin", ucode_prefix, wks);
 	if (err)
 		goto out;
+#ifdef CONFIG_X86_PS5
+	gfx_v10_0_patch_ucode(adev->gfx.ce_fw->data);
+#endif
 	amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_CE);
 
 	if (!amdgpu_sriov_vf(adev)) {
@@ -4245,6 +4311,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 		err = request_firmware(&adev->gfx.rlc_fw, fw_name, adev->dev);
 		if (err)
 			goto out;
+#ifdef CONFIG_X86_PS5
+		gfx_v10_0_patch_ucode(adev->gfx.rlc_fw->data);
+#endif
 
 		/* don't validate this firmware. There are apparently firmwares
 		 * in the wild with incorrect size in the header
@@ -4262,6 +4331,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 				   "amdgpu/%s_mec%s.bin", ucode_prefix, wks);
 	if (err)
 		goto out;
+#ifdef CONFIG_X86_PS5
+	gfx_v10_0_patch_ucode(adev->gfx.mec_fw->data);
+#endif
 	amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC1);
 	amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC1_JT);
 
@@ -4269,6 +4341,9 @@ static int gfx_v10_0_init_microcode(struct amdgpu_device *adev)
 				   AMDGPU_UCODE_REQUIRED,
 				   "amdgpu/%s_mec2%s.bin", ucode_prefix, wks);
 	if (!err) {
+#ifdef CONFIG_X86_PS5
+		gfx_v10_0_patch_ucode(adev->gfx.mec2_fw->data);
+#endif
 		amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC2);
 		amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC2_JT);
 	} else {
@@ -7527,6 +7602,12 @@ static int gfx_v10_0_hw_init(struct amdgpu_ip_block *ip_block)
 	if (r)
 		return r;
 
+#ifdef CONFIG_X86_PS5
+	/* PS5 Pro: WGPs can only be enabled once the RLC runs. */
+	if (amdgpu_ps5_viola_fw(adev))
+		mp1_viola_enable_wgps();
+#endif
+
 	if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 3, 0))
 		gfx_v10_3_program_pbb_mode(adev);
 
@@ -7801,6 +7882,12 @@ static int gfx_v10_0_early_init(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_device *adev = ip_block->adev;
 
 	adev->gfx.funcs = &gfx_v10_0_gfx_funcs;
+
+	/* PS5 Pro with Viola firmware: 2 SE x 2 SH x 8 WGPs = 64 CUs.
+	 * Raise the hardcoded 10 CUs per SH before anything sizes itself
+	 * from it (GDS below, CU info in hw_init). */
+	if (amdgpu_ps5_viola_fw(adev))
+		adev->gfx.config.max_cu_per_sh = 16;
 
 	switch (amdgpu_ip_version(adev, GC_HWIP, 0)) {
 	case IP_VERSION(10, 1, 10):
@@ -10119,6 +10206,21 @@ static u32 gfx_v10_0_get_cu_active_bitmap_per_sh(struct amdgpu_device *adev)
 	return cu_active_bitmap;
 }
 
+/* PS5 harvested-CU unlock.
+ *   0 = disabled
+ *   1 = probe only (write then restore, log values)
+ *   2 = unlock SE0/SH0 only
+ *   3 = unlock all SE/SH (default)
+ *   4 = probe only, all SE/SH
+ * Override on the kernel command line, e.g.:
+ *   amdgpu.ps5_cu_unlock=0   (disable)
+ *   amdgpu.ps5_cu_unlock=1   (probe)
+ */
+static int ps5_cu_unlock = 0;
+module_param(ps5_cu_unlock, int, 0444);
+MODULE_PARM_DESC(ps5_cu_unlock,
+	"PS5 harvested-CU unlock (0=off (default), 1=probe, 2=SE0/SH0, 3=all, 4=probe-all)");
+
 static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 				 struct amdgpu_cu_info *cu_info)
 {
@@ -10132,6 +10234,51 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
 	amdgpu_gfx_parse_disable_cu(disable_masks, 4, 2);
 
 	mutex_lock(&adev->grbm_idx_mutex);
+	/* PS5: unlock harvested CUs. CC alone updates enumeration but SPI
+	 * still dispatches only to enabled WGPs; both writes are required
+	 * (verified empirically on BC-250). */
+	if (ps5_cu_unlock > 0) {
+		int ps5_se, ps5_sh;
+		u32 ps5_wgp_mask = amdgpu_ps5_viola_fw(adev) ? 0xff : 0x1f;
+		for (ps5_se = 0; ps5_se < adev->gfx.config.max_shader_engines; ps5_se++) {
+			for (ps5_sh = 0; ps5_sh < adev->gfx.config.max_sh_per_se; ps5_sh++) {
+				u32 ps5_cc_orig, ps5_cc_after, ps5_spi_orig, ps5_spi_after;
+				if (ps5_cu_unlock == 2 && (ps5_se > 0 || ps5_sh > 0))
+					continue;
+				gfx_v10_0_select_se_sh(adev, ps5_se, ps5_sh, 0xffffffff, 0);
+				ps5_cc_orig = RREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG);
+				if (amdgpu_ps5_viola_fw(adev))
+					/* Clear harvest bits for WGP0-7 only; WGP8-15 do not exist. */
+					WREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG,
+						     ps5_cc_orig & ~(ps5_wgp_mask <<
+								     CC_GC_SHADER_ARRAY_CONFIG__INACTIVE_WGPS__SHIFT));
+				else
+					WREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG, 0);
+				ps5_cc_after = RREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG);
+				ps5_spi_orig = RREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK);
+				WREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK, ps5_wgp_mask);
+				ps5_spi_after = RREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK);
+				WREG32_SOC15(GC, 0, mmRLC_PG_ALWAYS_ON_WGP_MASK, ps5_wgp_mask);
+				if (ps5_cu_unlock == 1 || ps5_cu_unlock == 4) {
+					WREG32_SOC15(GC, 0, mmCC_GC_SHADER_ARRAY_CONFIG, ps5_cc_orig);
+					WREG32_SOC15(GC, 0, mmSPI_PG_ENABLE_STATIC_WGP_MASK, ps5_spi_orig);
+					dev_info(adev->dev,
+						"ps5-40cu-probe: se=%d sh=%d CC=0x%08x->0x%08x SPI=0x%08x->0x%08x (restored)",
+						ps5_se, ps5_sh,
+						ps5_cc_orig, ps5_cc_after,
+						ps5_spi_orig, ps5_spi_after);
+				} else {
+					dev_info(adev->dev,
+						"ps5-%dcu-enable: mode=%d se=%d sh=%d CC=0x%08x->0x%08x SPI=0x%08x->0x%08x",
+						amdgpu_ps5_viola_fw(adev) ? 64 : 40,
+						ps5_cu_unlock, ps5_se, ps5_sh,
+						ps5_cc_orig, ps5_cc_after,
+						ps5_spi_orig, ps5_spi_after);
+				}
+			}
+		}
+		gfx_v10_0_select_se_sh(adev, 0xffffffff, 0xffffffff, 0xffffffff, 0);
+	}
 	for (i = 0; i < adev->gfx.config.max_shader_engines; i++) {
 		for (j = 0; j < adev->gfx.config.max_sh_per_se; j++) {
 			bitmap = i * adev->gfx.config.max_sh_per_se + j;

@@ -98,6 +98,41 @@ static const struct link_encoder_funcs dcn201_link_enc_funcs = {
 	.disable_hpd = dcn10_link_encoder_disable_hpd,
 	.is_dig_enabled = dcn10_is_dig_enabled,
 	.destroy = dcn10_link_encoder_destroy,
+#ifndef CONFIG_X86_PS5
+	/* Ignore this to prevent blackscreen. */
+	.fec_set_enable = enc2_fec_set_enable,
+	.fec_set_ready = enc2_fec_set_ready,
+#endif
+	.get_dig_frontend = dcn10_get_dig_frontend,
+	.fec_is_active = enc2_fec_is_active,
+	.is_in_alt_mode = dcn201_link_encoder_is_in_alt_mode,
+	.get_max_link_cap = dcn201_link_encoder_get_max_link_cap,
+};
+
+#ifdef CONFIG_X86_PS5
+/* Keep FLAVA on the original table with NULL FEC setters. */
+static const struct link_encoder_funcs dcn201_ps5_usbc_link_enc_funcs = {
+	.read_state = link_enc2_read_state,
+	.validate_output_with_stream =
+		dcn10_link_encoder_validate_output_with_stream,
+	.hw_init = enc2_hw_init,
+	.setup = dcn10_link_encoder_setup,
+	.enable_tmds_output = dcn10_link_encoder_enable_tmds_output,
+	.enable_dp_output = dcn10_link_encoder_enable_dp_output,
+	.enable_dp_mst_output = dcn10_link_encoder_enable_dp_mst_output,
+	.disable_output = dcn10_link_encoder_disable_output,
+	.dp_set_lane_settings = dcn10_link_encoder_dp_set_lane_settings,
+	.dp_set_phy_pattern = dcn10_link_encoder_dp_set_phy_pattern,
+	.update_mst_stream_allocation_table =
+		dcn10_link_encoder_update_mst_stream_allocation_table,
+	.psr_program_dp_dphy_fast_training =
+			dcn10_psr_program_dp_dphy_fast_training,
+	.psr_program_secondary_packet = dcn10_psr_program_secondary_packet,
+	.connect_dig_be_to_fe = dcn10_link_encoder_connect_dig_be_to_fe,
+	.enable_hpd = dcn10_link_encoder_enable_hpd,
+	.disable_hpd = dcn10_link_encoder_disable_hpd,
+	.is_dig_enabled = dcn10_is_dig_enabled,
+	.destroy = dcn10_link_encoder_destroy,
 	.fec_set_enable = enc2_fec_set_enable,
 	.fec_set_ready = enc2_fec_set_ready,
 	.get_dig_frontend = dcn10_get_dig_frontend,
@@ -105,6 +140,8 @@ static const struct link_encoder_funcs dcn201_link_enc_funcs = {
 	.is_in_alt_mode = dcn201_link_encoder_is_in_alt_mode,
 	.get_max_link_cap = dcn201_link_encoder_get_max_link_cap,
 };
+#endif
+
 
 void dcn201_link_encoder_construct(
 	struct dcn20_link_encoder *enc20,
@@ -122,6 +159,12 @@ void dcn201_link_encoder_construct(
 	struct dcn10_link_encoder *enc10 = &enc20->enc10;
 
 	enc10->base.funcs = &dcn201_link_enc_funcs;
+#ifdef CONFIG_X86_PS5
+	/* FAT USB-C is UNIPHY_B / HPD1; the HDMI bridge is on UNIPHY_A. */
+	if (init_data->transmitter == TRANSMITTER_UNIPHY_B &&
+	    init_data->hpd_source == HPD_SOURCEID2)
+		enc10->base.funcs = &dcn201_ps5_usbc_link_enc_funcs;
+#endif
 	enc10->base.ctx = init_data->ctx;
 	enc10->base.id = init_data->encoder;
 

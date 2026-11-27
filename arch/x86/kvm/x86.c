@@ -1917,6 +1917,9 @@ static void kvm_init_efer_bits(void)
 {
 	/* Enable syscall by default because its emulated by KVM */
 	efer_reserved_bits = ~((u64)EFER_SCE);
+#ifdef CONFIG_X86_PS5
+	efer_reserved_bits &= ~((u64)EFER_NDA);
+#endif
 }
 #endif
 

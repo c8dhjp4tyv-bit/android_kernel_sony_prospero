@@ -6,6 +6,7 @@
 struct bd_holder_disk {
 	struct list_head	list;
 	struct kobject		*holder_dir;
+	struct block_device	*bdev;
 	int			refcnt;
 };
 
@@ -102,6 +103,7 @@ int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk)
 	INIT_LIST_HEAD(&holder->list);
 	holder->refcnt = 1;
 	holder->holder_dir = bdev->bd_holder_dir;
+	holder->bdev = bdev;
 
 	ret = add_symlink(disk->slave_dir, bdev_kobj(bdev));
 	if (ret)
@@ -156,3 +158,36 @@ void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk)
 	mutex_unlock(&blk_holder_mutex);
 }
 EXPORT_SYMBOL_GPL(bd_unlink_disk_holder);
+
+static int disk_uses_device_locked(struct gendisk *disk, struct device *ancestor,
+				   unsigned int depth)
+{
+	struct bd_holder_disk *holder;
+	struct device *dev;
+	int ret, error = 0;
+
+	if (depth == 32)
+		return -ELOOP;
+	for (dev = disk_to_dev(disk); dev; dev = dev->parent)
+		if (dev == ancestor)
+			return 1;
+	list_for_each_entry(holder, &disk->slave_bdevs, list) {
+		ret = disk_uses_device_locked(holder->bdev->bd_disk, ancestor, depth + 1);
+		if (ret > 0)
+			return ret;
+		if (ret < 0)
+			error = ret;
+	}
+	return error;
+}
+
+int disk_uses_device(struct gendisk *disk, struct device *ancestor)
+{
+	int ret;
+
+	mutex_lock(&blk_holder_mutex);
+	ret = disk_uses_device_locked(disk, ancestor, 0);
+	mutex_unlock(&blk_holder_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(disk_uses_device);

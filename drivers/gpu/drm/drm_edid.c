@@ -47,6 +47,10 @@
 #include <drm/drm_encoder.h>
 #include <drm/drm_print.h>
 
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#endif
+
 #include "drm_crtc_internal.h"
 #include "drm_displayid_internal.h"
 #include "drm_internal.h"
@@ -2230,6 +2234,11 @@ static const struct drm_edid *drm_edid_override_get(struct drm_connector *connec
 
 	if (!override)
 		override = drm_edid_load_firmware(connector);
+
+#ifdef CONFIG_X86_PS5
+	if (IS_ERR(override))
+		override = ps5_hdmi_get_edid(connector);
+#endif
 
 	return IS_ERR(override) ? NULL : override;
 }

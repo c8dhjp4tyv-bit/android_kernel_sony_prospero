@@ -1198,6 +1198,19 @@ static void disable_all_writeback_pipes_for_stream(
 		stream->writeback_info[i].wb_enabled = false;
 }
 
+/* Full front-end updates use double-buffered locks on every pipe. */
+static void clear_triplebuffer_flags(struct dc *dc, struct dc_state *context)
+{
+	unsigned int i;
+
+	for (i = 0; i < dc->res_pool->pipe_count; i++) {
+		struct pipe_ctx *pipe = &context->res_ctx.pipe_ctx[i];
+
+		if (pipe->plane_state)
+			pipe->plane_state->triplebuffer_flips = false;
+	}
+}
+
 static void apply_ctx_interdependent_lock(struct dc *dc,
 					  struct dc_state *context,
 					  struct dc_stream_state *stream,
@@ -1385,6 +1398,8 @@ static void disable_dangling_plane(struct dc *dc, struct dc_state *context)
 				dc_update_visual_confirm_color(dc, context, pipe);
 			}
 
+			clear_triplebuffer_flags(dc, dc->current_state);
+			clear_triplebuffer_flags(dc, dangling_context);
 			if (dc->hwss.apply_ctx_for_surface) {
 				apply_ctx_interdependent_lock(dc, dc->current_state, old_stream, true);
 				dc->hwss.apply_ctx_for_surface(dc, old_stream, 0, dangling_context);
@@ -2211,6 +2226,7 @@ static enum dc_status dc_commit_state_no_check(struct dc *dc, struct dc_state *c
 	if (dc->res_pool->funcs->prepare_mcache_programming)
 		dc->res_pool->funcs->prepare_mcache_programming(dc, context);
 	if (dc->hwss.program_front_end_for_ctx) {
+		clear_triplebuffer_flags(dc, context);
 		dc->hwss.interdependent_update_lock(dc, context, true);
 		dc->hwss.program_front_end_for_ctx(dc, context);
 
@@ -4183,6 +4199,9 @@ static void commit_planes_for_stream(struct dc *dc,
 
 	if (dc->hwseq->funcs.wait_for_pipe_update_if_needed)
 		dc->hwseq->funcs.wait_for_pipe_update_if_needed(dc, top_pipe_to_program, update_type < UPDATE_TYPE_FULL);
+
+	if (should_lock_all_pipes)
+		clear_triplebuffer_flags(dc, context);
 
 	if (should_lock_all_pipes && dc->hwss.interdependent_update_lock) {
 		if (dc->hwss.subvp_pipe_control_lock)

@@ -31,6 +31,11 @@
 #include "amdgpu_dm.h"
 #include "amdgpu_dm_irq.h"
 
+#ifdef CONFIG_X86_PS5
+#include <linux/ps5.h>
+#include "ps5-hdmi-recovery.h"
+#endif
+
 /**
  * DOC: overview
  *
@@ -910,6 +915,13 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
 
 	/* First, clear all hpd and hpdrx interrupts */
 	for (i = DC_IRQ_SOURCE_HPD1; i <= DC_IRQ_SOURCE_HPD6RX; i++) {
+#ifdef CONFIG_X86_PS5
+		/* DCN201 implements two HPD blocks; touch only the selected USB-C route. */
+		if (!adev->dm.ps5_usbc_connector ||
+		    (i != adev->dm.ps5_usbc_connector->dc_link->irq_source_hpd &&
+		     i != adev->dm.ps5_usbc_connector->dc_link->irq_source_hpd_rx))
+			continue;
+#endif
 		if (!amdgpu_dm_irq_set(adev, i, false))
 			drm_err(dev, "Failed to clear hpd(rx) source=%d on init\n",
 				i);
@@ -928,6 +940,10 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
 		dc_link = amdgpu_dm_connector->dc_link;
 		if (!dc_link)
 			continue;
+#ifdef CONFIG_X86_PS5
+		if (!dc_link->ps5_usbc || !adev->dm.ps5_usbc_connector)
+			continue;
+#endif
 
 		/*
 		 * Get a base driver irq reference for hpd ints for the lifetime
@@ -988,6 +1004,10 @@ void amdgpu_dm_hpd_fini(struct amdgpu_device *adev)
 
 		amdgpu_dm_connector = to_amdgpu_dm_connector(connector);
 		dc_link = amdgpu_dm_connector->dc_link;
+#ifdef CONFIG_X86_PS5
+		if (!dc_link || !dc_link->ps5_usbc || !adev->dm.ps5_usbc_connector)
+			continue;
+#endif
 
 		if (dc_link->irq_source_hpd != DC_IRQ_SOURCE_INVALID) {
 			irq_type = dc_link->irq_source_hpd - DC_IRQ_SOURCE_HPD1;

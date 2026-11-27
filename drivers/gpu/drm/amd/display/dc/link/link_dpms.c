@@ -57,6 +57,10 @@
 #include "atomfirmware.h"
 #include "vpg.h"
 
+#ifdef CONFIG_X86_PS5
+bool ps5_hdmi_clear_ignore_msa(void);
+#endif
+
 #define DC_LOGGER \
 	dc_logger
 #define DC_LOGGER_INIT(logger) \
@@ -1063,6 +1067,12 @@ static void enable_stream_features(struct pipe_ctx *pipe_ctx)
 
 		new_downspread.bits.IGNORE_MSA_TIMING_PARAM =
 				(stream->ignore_msa_timing_param) ? 1 : 0;
+#ifdef CONFIG_X86_PS5
+		/* The PS5 HDMI bridge loses its input with this bit set. */
+		if (ps5_hdmi_clear_ignore_msa() && link->ep_type == DISPLAY_ENDPOINT_PHY &&
+		    !link->ps5_usbc)
+			new_downspread.bits.IGNORE_MSA_TIMING_PARAM = 0;
+#endif
 
 		if (new_downspread.raw != old_downspread.raw) {
 			core_link_write_dpcd(link, DP_DOWNSPREAD_CTRL,

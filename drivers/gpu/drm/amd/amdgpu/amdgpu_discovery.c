@@ -2112,6 +2112,26 @@ static int amdgpu_discovery_set_psp_ip_blocks(struct amdgpu_device *adev)
 	return 0;
 }
 
+#ifdef CONFIG_X86_PS5
+static int ps5_smu = 1;
+module_param(ps5_smu, int, 0444);
+MODULE_PARM_DESC(ps5_smu, "PS5 Pro SMU backend for GPU clock/temperature reporting, with the Viola firmware only (1 = enable (default), 0 = disable)");
+#endif
+
+/*
+ * PS5 loads its GPU firmware directly, where the SMU block is normally added
+ * only with amdgpu.dpm=1.  The PS5 Pro SMU backend never changes clocks, so
+ * add it unless DPM is disabled.  Only on a PS5 Pro with the Viola firmware.
+ */
+static bool amdgpu_discovery_ps5_smu(struct amdgpu_device *adev)
+{
+#ifdef CONFIG_X86_PS5
+	return ps5_smu && amdgpu_dpm && amdgpu_ps5_viola_fw(adev);
+#else
+	return false;
+#endif
+}
+
 static int amdgpu_discovery_set_smu_ip_blocks(struct amdgpu_device *adev)
 {
 	switch (amdgpu_ip_version(adev, MP1_HWIP, 0)) {
@@ -2138,6 +2158,10 @@ static int amdgpu_discovery_set_smu_ip_blocks(struct amdgpu_device *adev)
 	case IP_VERSION(11, 0, 8):
 		if (adev->apu_flags & AMD_APU_IS_CYAN_SKILLFISH2)
 			amdgpu_device_ip_block_add(adev, &smu_v11_0_ip_block);
+#ifdef CONFIG_X86_PS5
+		else if (amdgpu_discovery_ps5_smu(adev))
+			amdgpu_device_ip_block_add(adev, &smu_v11_0_ip_block);
+#endif
 		break;
 	case IP_VERSION(12, 0, 0):
 	case IP_VERSION(12, 0, 1):
@@ -2409,6 +2433,10 @@ static int amdgpu_discovery_set_mm_ip_blocks(struct amdgpu_device *adev)
 				amdgpu_device_ip_block_add(adev, &jpeg_v2_0_ip_block);
 			break;
 		case IP_VERSION(2, 0, 3):
+			if (IS_ENABLED(CONFIG_X86_PS5)) {
+				adev->vcn.num_vcn_inst = 1;
+				amdgpu_device_ip_block_add(adev, &vcn_v2_0_ip_block);
+			}
 			break;
 		case IP_VERSION(2, 5, 0):
 			amdgpu_device_ip_block_add(adev, &vcn_v2_5_ip_block);
@@ -2795,6 +2823,10 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
 			adev->ip_versions[SMUIO_HWIP][0] = IP_VERSION(11, 0, 8);
 			adev->ip_versions[GC_HWIP][0] = IP_VERSION(10, 1, 3);
 			adev->ip_versions[UVD_HWIP][0] = IP_VERSION(2, 0, 3);
+#ifdef CONFIG_X86_PS5
+			adev->ip_versions[DCE_HWIP][0] = IP_VERSION(2, 0, 3);
+			amdgpu_ucode_ps5_viola_init(adev);
+#endif
 		}
 		break;
 	default:

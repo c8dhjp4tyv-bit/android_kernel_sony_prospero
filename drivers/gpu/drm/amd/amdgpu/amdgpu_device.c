@@ -2705,6 +2705,26 @@ static int amdgpu_device_parse_gpu_info_fw(struct amdgpu_device *adev)
 	case CHIP_CYAN_SKILLFISH:
 		if (adev->mman.discovery_bin)
 			return 0;
+#ifdef CONFIG_X86_PS5
+		/* Hardcode gfxinfo. */
+		adev->gfx.config.max_shader_engines = 2;
+		adev->gfx.config.max_cu_per_sh = 10;
+		adev->gfx.config.max_sh_per_se = 2;
+		adev->gfx.config.max_backends_per_se = 8;
+		adev->gfx.config.max_texture_channel_caches = 16;
+		adev->gfx.config.max_gprs = 1024;
+		adev->gfx.config.max_gs_threads = 32;
+		adev->gfx.config.gs_vgt_table_depth = 32;
+		adev->gfx.config.gs_prim_buffer_depth = 1792;
+		adev->gfx.config.double_offchip_lds_buf = 1;
+		adev->gfx.cu_info.wave_front_size = 32;
+		adev->gfx.cu_info.max_waves_per_simd = 20;
+		adev->gfx.cu_info.max_scratch_slots_per_cu = 32;
+		adev->gfx.cu_info.lds_size = 64;
+		adev->gfx.config.num_sc_per_sh = 1;
+		adev->gfx.config.num_packer_per_sc = 2;
+		return 0;
+#endif
 		chip_name = "cyan_skillfish";
 		break;
 	}
@@ -4592,6 +4612,9 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 		return r;
 
 	spin_lock_init(&adev->mmio_idx_lock);
+#ifdef CONFIG_X86_PS5
+	amdgpu_fence_ps5_init(adev);
+#endif
 	spin_lock_init(&adev->smc_idx_lock);
 	spin_lock_init(&adev->pcie_idx_lock);
 	spin_lock_init(&adev->uvd_ctx_idx_lock);
@@ -4941,6 +4964,18 @@ fence_driver_init:
 	amdgpu_reg_state_sysfs_init(adev);
 	amdgpu_xcp_sysfs_init(adev);
 
+#ifdef CONFIG_X86_PS5
+	/* A Pro without Viola firmware loses its SMU mailbox. */
+	if (adev->asic_type == CHIP_CYAN_SKILLFISH &&
+	    (!amdgpu_is_viola(adev) || amdgpu_ps5_viola_fw(adev))) {
+		adev->ps5_gpufreq = ps5_gpufreq_register(adev->dev,
+							 amdgpu_fence_ps5_busy_ns);
+		/* With the Viola SMU, amdgpu pm already has them. */
+		if (!adev->pm.sysfs_initialized && amdgpu_ps5_sensors_init(adev))
+			dev_warn(adev->dev, "PS5 GPU sensors unavailable\n");
+	}
+#endif
+
 	if (IS_ENABLED(CONFIG_PERF_EVENTS))
 		r = amdgpu_pmu_init(adev);
 	if (r)
@@ -5072,6 +5107,12 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 
 	amdgpu_reg_state_sysfs_fini(adev);
 	amdgpu_xcp_sysfs_fini(adev);
+#ifdef CONFIG_X86_PS5
+	amdgpu_ps5_sensors_fini(adev);
+	amdgpu_fence_ps5_kfd_active(adev, false);
+	platform_device_unregister(adev->ps5_gpufreq);
+	adev->ps5_gpufreq = NULL;
+#endif
 
 	/* disable ras feature must before hw fini */
 	amdgpu_ras_pre_fini(adev);
@@ -5762,6 +5803,12 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
 
 	if (amdgpu_gpu_recovery == 0)
 		goto disabled;
+
+#ifdef CONFIG_X86_PS5
+	/* No PSP/SMU reset on PS5; only per-queue reset works. */
+	if (amdgpu_gpu_recovery == -1 && adev->asic_type == CHIP_CYAN_SKILLFISH)
+		goto disabled;
+#endif
 
 	/* Skip soft reset check in fatal error mode */
 	if (!amdgpu_ras_is_poison_mode_supported(adev))

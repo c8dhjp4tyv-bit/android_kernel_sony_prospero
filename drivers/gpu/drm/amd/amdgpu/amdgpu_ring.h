@@ -177,6 +177,12 @@ signed long amdgpu_fence_wait_polling(struct amdgpu_ring *ring,
 				      uint32_t wait_seq,
 				      signed long timeout);
 unsigned amdgpu_fence_count_emitted(struct amdgpu_ring *ring);
+#ifdef CONFIG_X86_PS5
+void amdgpu_fence_ps5_init(struct amdgpu_device *adev);
+void amdgpu_fence_ps5_kfd_active(struct amdgpu_device *adev, bool active);
+u64 amdgpu_fence_ps5_busy_ns(struct device *dev);
+u32 amdgpu_fence_ps5_busy_percent(struct amdgpu_device *adev);
+#endif
 
 void amdgpu_fence_driver_isr_toggle(struct amdgpu_device *adev, bool stop);
 
@@ -420,6 +426,9 @@ struct amdgpu_ring {
 	unsigned int    entry_index;
 	/* store the cached rptr to restore after reset */
 	uint64_t cached_rptr;
+#ifdef CONFIG_X86_PS5
+	bool			ps5_busy;
+#endif
 };
 
 #define amdgpu_ring_parse_cs(r, p, job, ib) ((r)->funcs->parse_cs((p), (job), (ib)))

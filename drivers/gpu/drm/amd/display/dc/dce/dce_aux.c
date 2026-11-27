@@ -556,6 +556,36 @@ static enum i2caux_transaction_action i2caux_action_from_payload(struct aux_payl
 	return I2CAUX_TRANSACTION_ACTION_DP_READ;
 }
 
+#ifdef CONFIG_X86_PS5
+static bool ps5_aux_ignore_hpd_begin(struct dce_aux *engine,
+				     const struct ddc_service *ddc)
+{
+	struct aux_engine_dce110 *aux110 = FROM_AUX_ENGINE(engine);
+	u32 value;
+
+	if (!ddc->link->ps5_usbc || !ddc->link->ps5_probe_without_hpd)
+		return false;
+	value = REG_READ(AUX_CONTROL);
+	if (get_reg_field_value(value, AUX_CONTROL, AUX_IGNORE_HPD_DISCON))
+		return false;
+	set_reg_field_value(value, 1, AUX_CONTROL, AUX_IGNORE_HPD_DISCON);
+	REG_WRITE(AUX_CONTROL, value);
+	return true;
+}
+
+static void ps5_aux_ignore_hpd_end(struct dce_aux *engine, bool changed)
+{
+	struct aux_engine_dce110 *aux110 = FROM_AUX_ENGINE(engine);
+	u32 value;
+
+	if (!changed)
+		return;
+	value = REG_READ(AUX_CONTROL);
+	set_reg_field_value(value, 0, AUX_CONTROL, AUX_IGNORE_HPD_DISCON);
+	REG_WRITE(AUX_CONTROL, value);
+}
+#endif
+
 int dce_aux_transfer_raw(struct ddc_service *ddc,
 		struct aux_payload *payload,
 		enum aux_return_code_type *operation_result)
@@ -566,6 +596,9 @@ int dce_aux_transfer_raw(struct ddc_service *ddc,
 	uint8_t returned_bytes = 0;
 	int res = -1;
 	uint32_t status;
+#ifdef CONFIG_X86_PS5
+	bool hpd_gate_changed;
+#endif
 
 	memset(&aux_req, 0, sizeof(aux_req));
 
@@ -579,6 +612,10 @@ int dce_aux_transfer_raw(struct ddc_service *ddc,
 		*operation_result = AUX_RET_ERROR_ENGINE_ACQUIRE;
 		return -1;
 	}
+
+#ifdef CONFIG_X86_PS5
+	hpd_gate_changed = ps5_aux_ignore_hpd_begin(aux_engine, ddc);
+#endif
 
 	if (payload->i2c_over_aux)
 		aux_req.type = AUX_TRANSACTION_TYPE_I2C;
@@ -609,6 +646,9 @@ int dce_aux_transfer_raw(struct ddc_service *ddc,
 		res = -1;
 	}
 
+#ifdef CONFIG_X86_PS5
+	ps5_aux_ignore_hpd_end(aux_engine, hpd_gate_changed);
+#endif
 	release_engine(aux_engine);
 	return res;
 }

@@ -1185,6 +1185,16 @@ static void init_amd(struct cpuinfo_x86 *c)
 	/* AMD CPUs don't need fencing after x2APIC/TSC_DEADLINE MSR writes. */
 	clear_cpu_cap(c, X86_FEATURE_APIC_MSRS_FENCE);
 
+	if (c->x86 == 0x17) {
+		if (c->x86_model >= 0x46 && c->x86_model <= 0x48)
+			strscpy(c->x86_model_id, "AMD Custom Zen 2 (Oberon)",
+				sizeof(c->x86_model_id));
+		/* PS5 Pro (Viola) reports family 0x17 model 0x4d. */
+		else if (c->x86_model == 0x4d)
+			strscpy(c->x86_model_id, "AMD Custom Zen 2 (Viola)",
+				sizeof(c->x86_model_id));
+	}
+
 	/* Enable Translation Cache Extension */
 	if (cpu_has(c, X86_FEATURE_TCE))
 		msr_set_bit(MSR_EFER, _EFER_TCE);

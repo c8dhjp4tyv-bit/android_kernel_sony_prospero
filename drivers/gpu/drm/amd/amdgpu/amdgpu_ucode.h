@@ -638,5 +638,8 @@ const char *amdgpu_ucode_name(enum AMDGPU_UCODE_ID ucode_id);
 
 void amdgpu_ucode_ip_version_decode(struct amdgpu_device *adev, int block_type, char *ucode_prefix, int len);
 bool amdgpu_is_kicker_fw(struct amdgpu_device *adev);
+#ifdef CONFIG_X86_PS5
+void amdgpu_ucode_ps5_viola_init(struct amdgpu_device *adev);
+#endif
 
 #endif

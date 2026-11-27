@@ -719,9 +719,20 @@ err:
 void amdgpu_amdkfd_set_compute_idle(struct amdgpu_device *adev, bool idle)
 {
 	enum amd_powergating_state state = idle ? AMD_PG_STATE_GATE : AMD_PG_STATE_UNGATE;
-	if (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
-	    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) {
+	bool gfx1013 = (adev->pdev->device == 0x13FE ||
+			adev->pdev->device == 0x13FB) &&
+		amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 3);
+	bool manage_gfxoff;
+
+	manage_gfxoff = (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
+		((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) || gfx1013;
+
+	if (manage_gfxoff) {
 		pr_debug("GFXOFF is %s\n", idle ? "enabled" : "disabled");
+		if (gfx1013)
+			dev_dbg(adev->dev,
+				"GFX1013 COMPUTE_GFXOFF_GUARD idle=%d action=%s\n",
+				idle, idle ? "enable" : "disable");
 		amdgpu_gfx_off_ctrl(adev, idle);
 	} else if ((IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 9) &&
 		(adev->flags & AMD_IS_APU)) {

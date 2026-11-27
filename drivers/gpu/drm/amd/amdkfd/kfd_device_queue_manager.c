@@ -402,6 +402,12 @@ static void increment_queue_count(struct device_queue_manager *dqm,
 	if (q->properties.type == KFD_QUEUE_TYPE_COMPUTE ||
 	    q->properties.type == KFD_QUEUE_TYPE_DIQ)
 		dqm->active_cp_queue_count++;
+#ifdef CONFIG_X86_PS5
+	/* ps5-gpufreq: sample GUI_ACTIVE while user compute queues run. */
+	if (q->properties.type == KFD_QUEUE_TYPE_COMPUTE &&
+	    dqm->active_cp_queue_count == 1)
+		amdgpu_fence_ps5_kfd_active(dqm->dev->adev, true);
+#endif
 
 	if (q->properties.is_gws) {
 		dqm->gws_queue_count++;
@@ -417,6 +423,11 @@ static void decrement_queue_count(struct device_queue_manager *dqm,
 	if (q->properties.type == KFD_QUEUE_TYPE_COMPUTE ||
 	    q->properties.type == KFD_QUEUE_TYPE_DIQ)
 		dqm->active_cp_queue_count--;
+#ifdef CONFIG_X86_PS5
+	if (q->properties.type == KFD_QUEUE_TYPE_COMPUTE &&
+	    !dqm->active_cp_queue_count)
+		amdgpu_fence_ps5_kfd_active(dqm->dev->adev, false);
+#endif
 
 	if (q->properties.is_gws) {
 		dqm->gws_queue_count--;

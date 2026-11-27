@@ -1035,9 +1035,14 @@ bool disk_check_media_change(struct gendisk *disk);
 void set_capacity(struct gendisk *disk, sector_t size);
 
 #ifdef CONFIG_BLOCK_HOLDER_DEPRECATED
+int disk_uses_device(struct gendisk *disk, struct device *ancestor);
 int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk);
 void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk);
 #else
+static inline int disk_uses_device(struct gendisk *disk, struct device *ancestor)
+{
+	return -EOPNOTSUPP;
+}
 static inline int bd_link_disk_holder(struct block_device *bdev,
 				      struct gendisk *disk)
 {
