@@ -29,6 +29,9 @@ static DEFINE_IDA(ps_player_id_allocator);
 
 #define HID_PLAYSTATION_VERSION_PATCH 0x8000
 
+/* Stick changes smaller than half of this are dropped as noise. */
+#define PS_STICK_FUZZ 4
+
 enum PS_TYPE {
 	PS_TYPE_PS4_DUALSHOCK4,
 	PS_TYPE_PS5_DUALSENSE,
@@ -753,15 +756,19 @@ ps_gamepad_create(struct hid_device *hdev,
 	if (IS_ERR(gamepad))
 		return ERR_CAST(gamepad);
 
-	/* Set initial resting state for joysticks to 128 (center) */
-	input_set_abs_params(gamepad, ABS_X, 0, 255, 0, 0);
+	/*
+	 * Set initial resting state for joysticks to 128 (center). Sticks at rest
+	 * flip between two adjacent values at the report rate; the fuzz filters that
+	 * out so an idle controller does not keep reporting events.
+	 */
+	input_set_abs_params(gamepad, ABS_X, 0, 255, PS_STICK_FUZZ, 0);
 	gamepad->absinfo[ABS_X].value = 128;
-	input_set_abs_params(gamepad, ABS_Y, 0, 255, 0, 0);
+	input_set_abs_params(gamepad, ABS_Y, 0, 255, PS_STICK_FUZZ, 0);
 	gamepad->absinfo[ABS_Y].value = 128;
 	input_set_abs_params(gamepad, ABS_Z, 0, 255, 0, 0);
-	input_set_abs_params(gamepad, ABS_RX, 0, 255, 0, 0);
+	input_set_abs_params(gamepad, ABS_RX, 0, 255, PS_STICK_FUZZ, 0);
 	gamepad->absinfo[ABS_RX].value = 128;
-	input_set_abs_params(gamepad, ABS_RY, 0, 255, 0, 0);
+	input_set_abs_params(gamepad, ABS_RY, 0, 255, PS_STICK_FUZZ, 0);
 	gamepad->absinfo[ABS_RY].value = 128;
 	input_set_abs_params(gamepad, ABS_RZ, 0, 255, 0, 0);
 
