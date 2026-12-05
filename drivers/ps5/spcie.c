@@ -596,6 +596,9 @@ static irqreturn_t icc_interrupt(int irq, void *dev)
 
 	while (1) {
 		intr_status = readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
+		/* All ones: the function no longer answers, do not spin on it. */
+		if (intr_status == ~0U)
+			return IRQ_NONE;
 		/* Polled with the interrupt masked: EMW still shows a message. */
 		if (!intr_status && irq < 0 && readw(icc_dev->icc_base + ICC_REG_EMW)) {
 			intr_status = ICC_SEND;
