@@ -4197,6 +4197,14 @@ static int btusb_probe(struct usb_interface *intf,
 
 	BT_DBG("intf %p id %p", intf, id);
 
+	if (!id->driver_info) {
+		const struct usb_device_id *match;
+
+		match = usb_match_id(intf, quirks_table);
+		if (match)
+			id = match;
+	}
+
 	if ((id->driver_info & BTUSB_IFNUM_2) &&
 	    (intf->cur_altsetting->desc.bInterfaceNumber != 0) &&
 	    (intf->cur_altsetting->desc.bInterfaceNumber != 2))
@@ -4207,14 +4215,6 @@ static int btusb_probe(struct usb_interface *intf,
 		return -ENODEV;
 
 	ifnum_base = intf->cur_altsetting->desc.bInterfaceNumber;
-
-	if (!id->driver_info) {
-		const struct usb_device_id *match;
-
-		match = usb_match_id(intf, quirks_table);
-		if (match)
-			id = match;
-	}
 
 	if (id->driver_info == BTUSB_IGNORE)
 		return -ENODEV;
