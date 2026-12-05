@@ -444,9 +444,11 @@ static int mt7921_pci_suspend(struct device *device)
 		goto restore_suspend;
 
 	/* always enable deep sleep during suspend to reduce
-	 * power consumption
+	 * power consumption, except where firmware power saving is
+	 * kept off (see mt7921_fw_pm_unreliable())
 	 */
-	mt76_connac_mcu_set_deep_sleep(&dev->mt76, true);
+	if (!mt7921_fw_pm_unreliable(dev))
+		mt76_connac_mcu_set_deep_sleep(&dev->mt76, true);
 
 	napi_disable(&mdev->tx_napi);
 	mt76_worker_disable(&mdev->tx_worker);
@@ -470,9 +472,12 @@ static int mt7921_pci_suspend(struct device *device)
 	synchronize_irq(pdev->irq);
 	tasklet_kill(&mdev->irq_tasklet);
 
-	err = mt792x_mcu_fw_pmctrl(dev);
-	if (err)
-		goto restore_napi;
+	/* Without firmware power saving the host keeps ownership. */
+	if (!mt7921_fw_pm_unreliable(dev)) {
+		err = mt792x_mcu_fw_pmctrl(dev);
+		if (err)
+			goto restore_napi;
+	}
 
 	return 0;
 

@@ -342,4 +342,11 @@ int mt7921_mcu_abort_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
 			 u8 token_id);
 void mt7921_roc_abort_sync(struct mt792x_dev *dev);
 int mt7921_mcu_set_rssimonitor(struct mt792x_dev *dev, struct ieee80211_vif *vif);
+
+/* PS5's Salina MT7921 is unstable once its firmware owns the chip. */
+static inline bool mt7921_fw_pm_unreliable(struct mt792x_dev *dev)
+{
+	return IS_ENABLED(CONFIG_X86_PS5) && mt76_is_mmio(&dev->mt76);
+}
+
 #endif
