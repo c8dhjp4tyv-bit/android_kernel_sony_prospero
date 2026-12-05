@@ -60,6 +60,7 @@ struct spcie_icc_dev {
 	bool reply_ready;
 	bool late;		/* a query timed out, its reply may still come */
 	bool polled;		/* interrupt masked for shutdown */
+	bool asleep;		/* system sleep: queue notifications, do not handle them */
 };
 
 struct spcie_dev {
@@ -574,10 +575,15 @@ static int icc_notification_handler(u8 service_id, u8 *notification)
 	memcpy(entry.notification, msg, msg->length);
 
 	if (kfifo_in_spinlocked(&icc_notification_fifo, &entry, 1, &icc_notification_lock)) {
-		schedule_work(&icc_notification_work);
+		if (!READ_ONCE(icc_dev->asleep))
+			schedule_work(&icc_notification_work);
 	} else {
 		pr_warn_ratelimited("icc notification buffer full\n");
 	}
+
+	/* Only a power button press wakes the system; other messages do not. */
+	if (service_id == ICC_SERVICE_ID_BUTTON && msg->msg_type == 0x8010)
+		pm_wakeup_hard_event(&icc_dev->pdev->dev);
 
 	return 0;
 }
@@ -721,9 +727,14 @@ static int spcie_icc_init(struct spcie_dev *sdev)
 
 	/* Request IRQ for icc subfunc */
 	vector = pci_irq_vector(sdev->pdev, SPCIE_SUBFUNC_ICC);
-	ret = devm_request_irq(&sdev->pdev->dev, vector, icc_interrupt, 0, "icc", icc_dev);
+	/* Kept on during sleep: the EMC waits for every message to be acked. */
+	ret = devm_request_irq(&sdev->pdev->dev, vector, icc_interrupt, IRQF_NO_SUSPEND,
+			       "icc", icc_dev);
 	if (ret)
 		goto err_button;
+
+	/* The EMC reports power button presses over ICC, also while asleep. */
+	device_init_wakeup(&sdev->pdev->dev, true);
 
 	/* Enable IRQs */
 	writel(ICC_SEND | ICC_ACK, icc_dev->icc_doorbell_base + ICC_REG_INTR_MASK);
@@ -1076,9 +1087,31 @@ MODULE_DEVICE_TABLE(pci, spcie_ids);
 /*
  * Without PM callbacks the PCI core disables bus mastering on suspend, which
  * stops the ICC interrupts that the fan and other drivers still need while
- * their own suspend callbacks run. The function keeps its state across s2idle.
+ * their own suspend callbacks run. The function keeps its state across s2idle
+ * and stays in D0, so that a power button press can wake the system.
  */
-static DEFINE_SIMPLE_DEV_PM_OPS(spcie_pm_ops, NULL, NULL);
+static int spcie_suspend_noirq(struct device *dev)
+{
+	if (icc_dev)
+		WRITE_ONCE(icc_dev->asleep, true);
+
+	/* A saved state tells the PCI core to leave the power state alone. */
+	pci_save_state(to_pci_dev(dev));
+	return 0;
+}
+
+static int spcie_resume_noirq(struct device *dev)
+{
+	if (icc_dev) {
+		WRITE_ONCE(icc_dev->asleep, false);
+		schedule_work(&icc_notification_work);
+	}
+	return 0;
+}
+
+static const struct dev_pm_ops spcie_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(spcie_suspend_noirq, spcie_resume_noirq)
+};
 
 static struct pci_driver spcie_driver = {
 	.name		= "spcie",
