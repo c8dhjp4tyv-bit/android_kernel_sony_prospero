@@ -11,6 +11,7 @@
 #include <linux/minmax.h>
 #include <linux/mutex.h>
 #include <linux/module.h>
+#include <linux/pci.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <sound/core.h>
@@ -2463,8 +2464,19 @@ int snd_hda_create_dig_out_ctls(struct hda_codec *codec,
 			return err;
 	}
 	spdif->nid = cvt_nid;
-	snd_hdac_regmap_read(&codec->core, cvt_nid,
-			     AC_VERB_GET_DIGI_CONVERT_1, &val);
+	err = snd_hdac_regmap_read(&codec->core, cvt_nid,
+				   AC_VERB_GET_DIGI_CONVERT_1, &val);
+
+	/* The PS5 HDMI converter starts muted and the Android HAL does not
+	 * set the IEC958 Playback Switch. Preserve the other digital bits.
+	 */
+	if (IS_ENABLED(CONFIG_X86_PS5) && err == 0 &&
+	    type == HDA_PCM_TYPE_HDMI && bus->pci &&
+	    bus->pci->vendor == PCI_VENDOR_ID_ATI && bus->pci->device == 0x13ea &&
+	    codec->core.vendor_id == 0x1002aa01 && !(val & AC_DIG1_ENABLE)) {
+		val |= AC_DIG1_ENABLE;
+		set_spdif_ctls(codec, cvt_nid, val & 0xff, -1);
+	}
 	spdif->ctls = val;
 	spdif->status = convert_to_spdif_status(spdif->ctls);
 	return 0;
