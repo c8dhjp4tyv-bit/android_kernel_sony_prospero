@@ -885,6 +885,36 @@ static void gbe_remove(struct pci_dev *pdev)
 	free_netdev(netdev);
 }
 
+/*
+ * The MAC keeps receiving into its rings while the system sleeps and the
+ * southbridge reports an AXI fault. Stop the DMA before sleeping and bring
+ * the interface up from scratch on resume.
+ */
+static int gbe_suspend(struct device *dev)
+{
+	struct net_device *netdev = dev_get_drvdata(dev);
+
+	netif_device_detach(netdev);
+	if (netif_running(netdev))
+		gbe_stop(netdev);
+
+	return 0;
+}
+
+static int gbe_resume(struct device *dev)
+{
+	struct net_device *netdev = dev_get_drvdata(dev);
+	int ret = 0;
+
+	if (netif_running(netdev))
+		ret = gbe_open(netdev);
+	netif_device_attach(netdev);
+
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(gbe_pm_ops, gbe_suspend, gbe_resume);
+
 static const struct pci_device_id gbe_pci_tbl[] = {
 	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_GBE) },
 	{ }
@@ -896,6 +926,7 @@ static struct pci_driver gbe_driver = {
 	.id_table	= gbe_pci_tbl,
 	.probe		= gbe_probe,
 	.remove		= gbe_remove,
+	.driver.pm	= pm_sleep_ptr(&gbe_pm_ops),
 };
 
 module_pci_driver(gbe_driver);
