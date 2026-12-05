@@ -449,14 +449,14 @@ static void salina_xhci_poll_fn(struct work_struct *w)
     if (!p->running || !xhci)
         return;
 
-    er = xhci->interrupters[0]->event_ring;
-    if (!er)
-        goto resched;
-
     if (!spin_trylock_irqsave(&xhci->lock, flags)) {
         pr_debug("Salina poller: lock busy, rescheduling\n");
         goto resched;
     }
+
+    er = xhci->interrupters[0] ? xhci->interrupters[0]->event_ring : NULL;
+    if (!er)
+        goto unlock;
 
     u32 status = readl(&xhci->op_regs->status);
     if (status == ~(u32)0) {
