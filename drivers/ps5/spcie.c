@@ -1073,12 +1073,20 @@ static const struct pci_device_id spcie_ids[] = {
 };
 MODULE_DEVICE_TABLE(pci, spcie_ids);
 
+/*
+ * Without PM callbacks the PCI core disables bus mastering on suspend, which
+ * stops the ICC interrupts that the fan and other drivers still need while
+ * their own suspend callbacks run. The function keeps its state across s2idle.
+ */
+static DEFINE_SIMPLE_DEV_PM_OPS(spcie_pm_ops, NULL, NULL);
+
 static struct pci_driver spcie_driver = {
 	.name		= "spcie",
 	.id_table	= spcie_ids,
 	.probe		= spcie_probe,
 	.remove		= spcie_remove,
 	.shutdown	= spcie_shutdown,
+	.driver.pm	= pm_sleep_ptr(&spcie_pm_ops),
 	/* fan, rtc, xhci and others use icc and pervasive0 without a reference */
 	.driver.suppress_bind_attrs = true,
 };
