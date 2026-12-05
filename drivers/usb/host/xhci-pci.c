@@ -852,6 +852,13 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
 	if (xhci->quirks & XHCI_DISABLE_SPARSE)
 		xhci_sparse_control_quirk(hcd);
 
+	/*
+	 * Salina has no event interrupt; its software poller must not touch
+	 * the controller once it is halted and its PCI device is disabled.
+	 */
+	if (xhci->quirks & XHCI_PS5_SALINA_PHY)
+		salina_stop_xhci_poller();
+
 	ret = xhci_suspend(xhci, do_wakeup);
 
 	/* synchronize irq when using MSI-X */
@@ -859,6 +866,9 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
 
 	if (ret && (xhci->quirks & XHCI_SSIC_PORT_UNUSED))
 		xhci_ssic_port_unused_quirk(hcd, false);
+
+	if (ret && (xhci->quirks & XHCI_PS5_SALINA_PHY))
+		salina_start_xhci_poller(xhci);
 
 	return ret;
 }
@@ -869,6 +879,7 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 	struct pci_dev *pdev = to_pci_dev(hcd->self.controller);
 	bool power_lost = msg.event == PM_EVENT_RESTORE;
 	bool is_auto_resume = msg.event == PM_EVENT_AUTO_RESUME;
+	int ret;
 
 	reset_control_reset(xhci->reset);
 
@@ -899,7 +910,13 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 	if (xhci->quirks & XHCI_PME_STUCK_QUIRK)
 		xhci_pme_quirk(hcd);
 
-	return xhci_resume(xhci, power_lost, is_auto_resume);
+	ret = xhci_resume(xhci, power_lost, is_auto_resume);
+
+	/* A reinitialised controller already restarted it in xhci_run(). */
+	if (!ret && (xhci->quirks & XHCI_PS5_SALINA_PHY))
+		salina_start_xhci_poller(xhci);
+
+	return ret;
 }
 
 static int xhci_pci_poweroff_late(struct usb_hcd *hcd, bool do_wakeup)
