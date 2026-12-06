@@ -214,6 +214,25 @@ static void ps5_gpufreq_stop_thermal(void *data)
 	cancel_delayed_work_sync(&gf->thermal);
 }
 
+static ssize_t thermal_throttled_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct ps5_gpufreq *gf = dev_get_drvdata(dev);
+	bool throttled;
+
+	mutex_lock(&gf->lock);
+	throttled = gf->limit < gf->max_mhz;
+	mutex_unlock(&gf->lock);
+	return sysfs_emit(buf, "%d\n", throttled);
+}
+static DEVICE_ATTR_RO(thermal_throttled);
+
+static struct attribute *ps5_gpufreq_attrs[] = {
+	&dev_attr_thermal_throttled.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(ps5_gpufreq);
+
 static void ps5_gpufreq_remove_opps(void *dev)
 {
 	dev_pm_opp_remove_all_dynamic(dev);
@@ -300,6 +319,7 @@ static struct platform_driver ps5_gpufreq_driver = {
 	.driver = {
 		.name = "ps5-gpufreq",
 		.pm = pm_sleep_ptr(&ps5_gpufreq_pm),
+		.dev_groups = ps5_gpufreq_groups,
 	},
 };
 builtin_platform_driver(ps5_gpufreq_driver);
