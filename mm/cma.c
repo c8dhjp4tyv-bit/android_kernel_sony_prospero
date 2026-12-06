@@ -935,6 +935,9 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 	bool bypass = false;
 	u64 stime = 0;
 
+	if (!cma || !cma->count)
+		return page;
+
 	/*
 	 * GCMA allows GFP_ATOMIC, while CMA can only do GFP_KERNEL.
 	 * Both support optional flags NOWARN|NORETRY
@@ -942,9 +945,6 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 	gfp_allowed = GFP_KERNEL | (cma->gcma ? GFP_ATOMIC : 0);
 	if (WARN_ON_ONCE((gfp & gfp_allowed) == 0 ||
 		(gfp & ~(gfp_allowed | __GFP_NOWARN | __GFP_NORETRY)) != 0))
-		return page;
-
-	if (!cma || !cma->count)
 		return page;
 
 	trace_android_vh_cma_alloc_bypass(cma, count, align, gfp,
