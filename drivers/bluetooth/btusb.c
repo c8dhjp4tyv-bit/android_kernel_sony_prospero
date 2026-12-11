@@ -3046,10 +3046,31 @@ static int btusb_send_frame_mtk(struct hci_dev *hdev, struct sk_buff *skb)
 	}
 }
 
+static int btusb_ps5_validate_bdaddr(struct hci_dev *hdev)
+{
+	const struct hci_rp_read_bd_addr *rp;
+	struct sk_buff *skb;
+	int ret = 0;
+
+	skb = __hci_cmd_sync(hdev, HCI_OP_READ_BD_ADDR, 0, NULL, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	rp = (const void *)skb->data;
+	if (skb->len != sizeof(*rp) || rp->status ||
+	    !bacmp(&rp->bdaddr, BDADDR_ANY) || !bacmp(&rp->bdaddr, BDADDR_NONE)) {
+		bt_dev_err(hdev, "Missing PS5 factory Bluetooth address");
+		ret = -EADDRNOTAVAIL;
+	}
+	kfree_skb(skb);
+	return ret;
+}
+
 static int btusb_mtk_setup(struct hci_dev *hdev)
 {
 	struct btusb_data *data = hci_get_drvdata(hdev);
 	struct btmtk_data *btmtk_data = hci_get_priv(hdev);
+	int ret;
 
 	/* MediaTek WMT vendor cmd requiring below USB resources to
 	 * complete the handshake.
@@ -3067,7 +3088,13 @@ static int btusb_mtk_setup(struct hci_dev *hdev)
 		btusb_mtk_claim_iso_intf(data);
 	}
 
-	return btmtk_usb_setup(hdev);
+	ret = btmtk_usb_setup(hdev);
+	if (ret || !IS_ENABLED(CONFIG_X86_PS5) ||
+	    le16_to_cpu(data->udev->descriptor.idVendor) != 0x0e8d ||
+	    le16_to_cpu(data->udev->descriptor.idProduct) != 0x3603)
+		return ret;
+
+	return btusb_ps5_validate_bdaddr(hdev);
 }
 
 static int btusb_mtk_shutdown(struct hci_dev *hdev)
