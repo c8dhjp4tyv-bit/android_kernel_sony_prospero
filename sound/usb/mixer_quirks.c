@@ -766,12 +766,20 @@ static int snd_dualsense_jack_create(struct usb_mixer_interface *mixer,
 static int snd_dualsense_controls_create(struct usb_mixer_interface *mixer)
 {
 	int err;
+	const char *out = "Headphone Jack";
+	const char *in = "Headset Mic Jack";
 
-	err = snd_dualsense_jack_create(mixer, "Headphone Jack", true);
+	/* Android UsbAlsaJackDetector matches these suffixes. */
+	if (IS_ENABLED(CONFIG_X86_PS5)) {
+		out = "Headphone Output Jack";
+		in = "Headset Mic Input Jack";
+	}
+
+	err = snd_dualsense_jack_create(mixer, out, true);
 	if (err < 0)
 		return err;
 
-	return snd_dualsense_jack_create(mixer, "Headset Mic Jack", false);
+	return snd_dualsense_jack_create(mixer, in, false);
 }
 #endif /* IS_REACHABLE(CONFIG_INPUT) */
 
