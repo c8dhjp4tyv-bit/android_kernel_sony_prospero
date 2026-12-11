@@ -1042,6 +1042,9 @@ static int ps5_fan_hwmon_probe(struct platform_device *pdev)
 						     ps5_curve_groups);
 	if (IS_ERR(hwmon))
 		return PTR_ERR(hwmon);
+	ret = ps5_thermal_register(data);
+	if (ret)
+		return ret;
 	schedule_delayed_work(&data->work, PS5_CONTROL_INTERVAL);
 	dev_info(&pdev->dev, "quiet fan curve enabled; configure through %s\n",
 		 dev_name(hwmon));
