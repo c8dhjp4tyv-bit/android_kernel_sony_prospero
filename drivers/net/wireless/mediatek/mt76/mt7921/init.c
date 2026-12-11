@@ -189,9 +189,17 @@ static int __mt7921_init_hardware(struct mt792x_dev *dev)
 	if (ret)
 		goto out;
 
-	ret = mt76_eeprom_override(&dev->mphy);
-	if (ret)
-		goto out;
+	if (IS_ENABLED(CONFIG_X86_PS5) && mt76_is_mmio(&dev->mt76)) {
+		/* Use the onboard MT7921 identity returned by its MCU. */
+		if (!is_valid_ether_addr(dev->mphy.macaddr)) {
+			dev_err(dev->mt76.dev, "Missing PS5 factory Wi-Fi address\n");
+			return -EADDRNOTAVAIL;
+		}
+	} else {
+		ret = mt76_eeprom_override(&dev->mphy);
+		if (ret)
+			goto out;
+	}
 
 	ret = mt7921_mcu_set_eeprom(dev);
 	if (ret)

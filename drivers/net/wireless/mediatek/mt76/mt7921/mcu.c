@@ -624,7 +624,8 @@ static int mt7921_mcu_get_nic_capability(struct mt792x_phy *mphy)
 			phy->cap.has_6ghz = skb->data[0];
 			break;
 		case MT_NIC_CAP_MAC_ADDR:
-			memcpy(phy->macaddr, (void *)skb->data, ETH_ALEN);
+			if (len >= ETH_ALEN)
+				ether_addr_copy(phy->macaddr, skb->data);
 			break;
 		case MT_NIC_CAP_PHY:
 			mt7921_mcu_parse_phy_cap(phy->dev, skb);
