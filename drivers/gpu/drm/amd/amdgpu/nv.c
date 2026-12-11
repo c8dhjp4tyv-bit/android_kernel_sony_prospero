@@ -265,6 +265,7 @@ static int nv_query_video_codecs(struct amdgpu_device *adev, bool encode,
 		return 0;
 	case IP_VERSION(2, 0, 0):
 	case IP_VERSION(2, 0, 2):
+	case IP_VERSION(2, 0, 3):
 		if (encode)
 			*codecs = &nv_video_codecs_encode;
 		else
