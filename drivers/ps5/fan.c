@@ -15,7 +15,15 @@
 #include <linux/jiffies.h>
 #include <linux/mutex.h>
 #include <linux/pm.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
+
+static bool firmware_auto;
+module_param(firmware_auto, bool, 0444);
+MODULE_PARM_DESC(firmware_auto, "Leave cooling under firmware control");
+
+/* Software failsafe above the normal 85 C GPU thermal governor target. */
+#define PS5_SOC_CRITICAL_TEMP	90000
 
 #define PS5_FAN_PARAM_OFF		4
 #define PS5_FAN_PARAM_SIZE		0x6ae
@@ -617,6 +625,97 @@ static void ps5_fan_control_work(struct work_struct *work)
 	mutex_unlock(&data->lock);
 }
 
+static int ps5_soc_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	struct ps5_fan_data *data = thermal_zone_device_priv(tz);
+
+	guard(mutex)(&data->lock);
+	if (data->suspended)
+		return -EAGAIN;
+	return ps5_fan_read_temp(0, temp);
+}
+
+static const struct thermal_zone_device_ops ps5_soc_thermal_ops = {
+	.get_temp = ps5_soc_get_temp,
+};
+
+static const struct thermal_trip ps5_soc_trips[] = {
+	{ .temperature = PS5_SOC_CRITICAL_TEMP, .type = THERMAL_TRIP_CRITICAL },
+};
+
+static int ps5_fan_get_max_state(struct thermal_cooling_device *cdev,
+				 unsigned long *state)
+{
+	*state = 255;
+	return 0;
+}
+
+static int ps5_fan_get_cur_state(struct thermal_cooling_device *cdev,
+				 unsigned long *state)
+{
+	struct ps5_fan_data *data = cdev->devdata;
+	unsigned int duty;
+	int ret;
+
+	guard(mutex)(&data->lock);
+	if (data->suspended)
+		return -EAGAIN;
+	ret = ps5_fan_read_duty(&duty);
+	if (!ret)
+		*state = ps5_duty_to_pwm(duty);
+	return ret;
+}
+
+static int ps5_fan_set_cur_state(struct thermal_cooling_device *cdev,
+				 unsigned long state)
+{
+	return -EOPNOTSUPP;
+}
+
+static const struct thermal_cooling_device_ops ps5_fan_thermal_ops = {
+	.get_max_state = ps5_fan_get_max_state,
+	.get_cur_state = ps5_fan_get_cur_state,
+	.set_cur_state = ps5_fan_set_cur_state,
+};
+
+static void ps5_soc_unregister(void *data)
+{
+	thermal_zone_device_unregister(data);
+}
+
+static void ps5_cooling_unregister(void *data)
+{
+	thermal_cooling_device_unregister(data);
+}
+
+static int ps5_thermal_register(struct ps5_fan_data *data)
+{
+	struct thermal_cooling_device *fan;
+	struct thermal_zone_device *zone;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_THERMAL))
+		return 0;
+
+	zone = thermal_zone_device_register_with_trips("ps5-soc", ps5_soc_trips,
+						       ARRAY_SIZE(ps5_soc_trips), data,
+						       &ps5_soc_thermal_ops, NULL, 0, 1000);
+	if (IS_ERR(zone))
+		return PTR_ERR(zone);
+	ret = devm_add_action_or_reset(data->dev, ps5_soc_unregister, zone);
+	if (ret)
+		return ret;
+	ret = thermal_zone_device_enable(zone);
+	if (ret)
+		return ret;
+
+	/* Report duty only. Never bind a software cooling governor to the fan. */
+	fan = thermal_cooling_device_register("ps5-fan", data, &ps5_fan_thermal_ops);
+	if (IS_ERR(fan))
+		return PTR_ERR(fan);
+	return devm_add_action_or_reset(data->dev, ps5_cooling_unregister, fan);
+}
+
 static umode_t ps5_fan_hwmon_visible(const void *drvdata,
 				     enum hwmon_sensor_types type, u32 attr,
 				     int channel)
@@ -624,7 +723,7 @@ static umode_t ps5_fan_hwmon_visible(const void *drvdata,
 	const struct ps5_fan_data *data = drvdata;
 
 	if (type == hwmon_pwm)
-		return 0644;
+		return firmware_auto ? 0444 : 0644;
 	if (type == hwmon_temp &&
 	    (channel != PS5_SENSOR18_CHANNEL || data->has_sensor18))
 		return 0444;
@@ -651,6 +750,8 @@ static int ps5_fan_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 		data->temp_error[channel] = ret;
 		if (!ret)
 			*value = data->temp[channel];
+	} else if (type == hwmon_temp && attr == hwmon_temp_crit && channel == 0) {
+		*value = PS5_SOC_CRITICAL_TEMP;
 	} else if (type == hwmon_temp && attr == hwmon_temp_fault) {
 		*value = !!data->temp_error[channel];
 	} else {
@@ -680,7 +781,7 @@ static int ps5_fan_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 	unsigned int duty;
 	int ret = 0;
 
-	if (type != hwmon_pwm)
+	if (firmware_auto || type != hwmon_pwm)
 		return -EOPNOTSUPP;
 	mutex_lock(&data->lock);
 	if (data->suspended) {
@@ -901,6 +1002,14 @@ static int ps5_fan_hwmon_probe(struct platform_device *pdev)
 				     "MainSoC temperature unavailable\n");
 	data->has_sensor18 =
 		!ps5_fan_read_temp(18, &data->temp[PS5_SENSOR18_CHANNEL]);
+	if (firmware_auto) {
+		platform_set_drvdata(pdev, data);
+		hwmon = devm_hwmon_device_register_with_info(&pdev->dev, "ps5_fan",
+							     data, &ps5_fan_chip_info, NULL);
+		if (IS_ERR(hwmon))
+			return PTR_ERR(hwmon);
+		return ps5_thermal_register(data);
+	}
 	ret = ps5_fan_snapshot(data);
 	if (ret)
 		return ret;
@@ -947,6 +1056,8 @@ static int ps5_fan_hwmon_suspend(struct device *dev)
 	mutex_lock(&data->lock);
 	data->suspended = true;
 	mutex_unlock(&data->lock);
+	if (firmware_auto)
+		return 0;
 	cancel_delayed_work_sync(&data->work);
 	mutex_lock(&data->lock);
 	ps5_fan_restore_original(data);
@@ -971,6 +1082,11 @@ static int ps5_fan_hwmon_resume(struct device *dev)
 	int ret;
 
 	mutex_lock(&data->lock);
+	if (firmware_auto) {
+		data->suspended = false;
+		mutex_unlock(&data->lock);
+		return 0;
+	}
 	ret = icc_fan_update_param(data->backup);
 	data->wire_mode = -1;
 	data->filtered_valid = false;
@@ -997,6 +1113,8 @@ static void ps5_fan_hwmon_shutdown(struct platform_device *pdev)
 {
 	struct ps5_fan_data *data = platform_get_drvdata(pdev);
 
+	if (firmware_auto)
+		return;
 	mutex_lock(&data->lock);
 	data->suspended = true;
 	mutex_unlock(&data->lock);
