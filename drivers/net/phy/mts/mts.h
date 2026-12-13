@@ -147,6 +147,7 @@ struct gbe_priv {
 
 	struct napi_struct	napi;
 	int			irq;
+	bool			irq_requested;
 	int			link_up;
 	unsigned long		state;
 	struct delayed_work	link_poll;

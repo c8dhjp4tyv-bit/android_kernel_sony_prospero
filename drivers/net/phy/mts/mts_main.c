@@ -712,6 +712,7 @@ static int gbe_open(struct net_device *dev)
 		gbe_stop_dma(p);
 		return ret;
 	}
+	p->irq_requested = true;
 	gbe_wr(p, GBE_REG_ISR, gbe_rd(p, GBE_REG_ISR));
 	gbe_wr(p, GBE_REG_IMR, GBE_IMR_NORMAL);
 
@@ -728,6 +729,9 @@ static int gbe_stop(struct net_device *dev)
 {
 	struct gbe_priv *p = netdev_priv(dev);
 
+	if (!p->irq_requested)
+		return 0;
+
 	netif_stop_queue(dev);
 	netif_carrier_off(dev);
 
@@ -737,6 +741,8 @@ static int gbe_stop(struct net_device *dev)
 	gbe_stop_dma(p);
 
 	free_irq(p->irq, p);
+	p->irq_requested = false;
+
 	return 0;
 }
 
