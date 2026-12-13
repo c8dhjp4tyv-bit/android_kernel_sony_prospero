@@ -904,13 +904,17 @@ static int gbe_suspend(struct device *dev)
 static int gbe_resume(struct device *dev)
 {
 	struct net_device *netdev = dev_get_drvdata(dev);
-	int ret = 0;
+	int ret;
 
-	if (netif_running(netdev))
+	if (netif_running(netdev)) {
 		ret = gbe_open(netdev);
+		if (ret)
+			return ret;
+	}
+
 	netif_device_attach(netdev);
 
-	return ret;
+	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(gbe_pm_ops, gbe_suspend, gbe_resume);
