@@ -833,7 +833,8 @@ static const struct hwmon_ops ps5_fan_hwmon_ops = {
 
 static const struct hwmon_channel_info *const ps5_fan_hwmon_channels[] = {
 	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
-	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT |
+			   HWMON_T_CRIT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
 			   HWMON_T_INPUT | HWMON_T_LABEL | HWMON_T_FAULT,
