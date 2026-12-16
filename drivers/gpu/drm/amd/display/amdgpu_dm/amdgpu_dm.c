@@ -1202,6 +1202,12 @@ static int amdgpu_dm_audio_component_get_eld(struct device *kdev, int port,
 		if (aconnector->audio_inst != port)
 			continue;
 
+#ifdef CONFIG_X86_PS5
+		/* The internal DP link can outlive the HDMI sink behind the bridge. */
+		if (adev->asic_type == CHIP_CYAN_SKILLFISH &&
+		    dm_ps5_is_hdmi_connector(connector) && !ps5_hdmi_sink_present())
+			continue;
+#endif
 		*enabled = true;
 		mutex_lock(&connector->eld_mutex);
 		ret = drm_eld_size(connector->eld);
@@ -1314,6 +1320,34 @@ static  void amdgpu_dm_audio_eld_notify(struct amdgpu_device *adev, int pin)
 						 pin, -1);
 	}
 }
+
+#ifdef CONFIG_X86_PS5
+/* A cable change need not cause a modeset, so notify HDA independently. */
+static void dm_ps5_hdmi_audio_work(struct work_struct *work)
+{
+	struct amdgpu_display_manager *dm =
+		container_of(work, struct amdgpu_display_manager, ps5_hdmi_audio_work);
+	struct drm_connector_list_iter iter;
+	struct drm_connector *connector;
+	int pin = -1;
+
+	drm_connector_list_iter_begin(dm->ddev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+		if (!dm_ps5_is_hdmi_connector(connector))
+			continue;
+
+		mutex_lock(&dm->audio_lock);
+		pin = to_amdgpu_dm_connector(connector)->audio_inst;
+		mutex_unlock(&dm->audio_lock);
+		break;
+	}
+	drm_connector_list_iter_end(&iter);
+
+	/* HDA calls back into get_eld(), which takes audio_lock. */
+	if (pin >= 0)
+		amdgpu_dm_audio_eld_notify(dm->adev, pin);
+}
+#endif
 
 static int dm_dmub_hw_init(struct amdgpu_device *adev)
 {
@@ -3072,6 +3106,7 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 		goto err_release_i2c;
 #ifdef CONFIG_X86_PS5
 	/* HDMI uses controller notifications; USB-C uses its physical HPD. */
+	INIT_WORK(&adev->dm.ps5_hdmi_audio_work, dm_ps5_hdmi_audio_work);
 	INIT_DELAYED_WORK(&adev->dm.ps5_hotplug_work, dm_ps5_hotplug_work_func);
 	INIT_DELAYED_WORK(&adev->dm.ps5_hdmi_resetup_work, dm_ps5_hdmi_resetup_work_func);
 	adev->dm.ps5_hdmi_resetup_until = jiffies;
@@ -3111,6 +3146,7 @@ static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 	hdmi_set_unplug_handler(NULL, NULL);
 	hdmi_set_hotplug_handler(NULL, NULL);
 	cancel_delayed_work_sync(&adev->dm.ps5_hotplug_work);
+	cancel_work_sync(&adev->dm.ps5_hdmi_audio_work);
 	cancel_delayed_work_sync(&adev->dm.ps5_hdmi_resetup_work);
 	cancel_delayed_work_sync(&ps5_frl_fallback_work);
 	ps5_frl_fallback_dev = NULL;
@@ -4495,6 +4531,9 @@ void dm_ps5_hotplug_work_func(struct work_struct *work)
 	}
 	drm_connector_list_iter_end(&iter);
 
+	/* Refresh the jack after display detection has updated the ELD. */
+	schedule_work(&dm->ps5_hdmi_audio_work);
+
 	failures = dm_ps5_link_failed(dev) ? dm->ps5_hotplug_failures + 1 : 0;
 	if (failures == PS5_HOTPLUG_RETRIES)
 		drm_warn(dev, "PS5: DP link training keeps failing after HDMI hotplug, backing off\n");
@@ -4507,6 +4546,7 @@ void dm_ps5_unplug_handler(void *data)
 {
 	struct amdgpu_display_manager *dm = data;
 
+	schedule_work(&dm->ps5_hdmi_audio_work);
 	if (dm_ps5_hdmi_phantom(dm))
 		drm_kms_helper_hotplug_event(adev_to_drm(dm->adev));
 }

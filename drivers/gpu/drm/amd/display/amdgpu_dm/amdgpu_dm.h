@@ -358,6 +358,7 @@ struct amdgpu_display_manager {
 	bool ps5_usbc_rescan;
 	bool ps5_usbc_state_valid;
 	struct ps5_usbc_state ps5_usbc_state;
+	struct work_struct ps5_hdmi_audio_work;
 	struct delayed_work ps5_hotplug_work;
 	struct delayed_work ps5_hdmi_resetup_work;
 	unsigned long ps5_hdmi_resetup_until;
